@@ -1,0 +1,44 @@
+name: Auto-merge
+
+# Ask GitHub to squash-merge a pull request once its required checks pass.
+# The build job in ci.yml is the check to require. This workflow is not a
+# required check: it only arms auto-merge. Forks are skipped. A fork's token
+# cannot merge, and untrusted heads should not be merged on a green build alone.
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, synchronize]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  enable:
+    name: enable
+    if: github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Enable auto-merge
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          allowed=$(gh api "repos/${GITHUB_REPOSITORY}" --jq .allow_auto_merge)
+          if [ "$allowed" != "true" ]; then
+            echo "::warning title=Auto-merge is disabled::Turn on Allow auto-merge and require the build status check. See docs/CI.md."
+            {
+              echo "### Auto-merge is not armed"
+              echo "Repository setting \`allow_auto_merge\` is off. Follow [docs/CI.md](https://github.com/${GITHUB_REPOSITORY}/blob/main/docs/CI.md), then re-run this job."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if ! gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --auto --squash; then
+            echo "::error::Could not enable auto-merge. Branch protection has to require the build check. See docs/CI.md."
+            exit 1
+          fi
+          {
+            echo "### Auto-merge armed"
+            echo "Pull request #${PR_NUMBER} will squash-merge into \`main\` after the \`build\` check passes."
+          } >> "$GITHUB_STEP_SUMMARY"

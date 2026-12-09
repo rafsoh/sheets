@@ -1,0 +1,74 @@
+name: CI
+
+# Every pull request compiles Sheets on the same Xcode 27 image as TestFlight.
+# There is no path filter: a skipped required check would leave auto-merge waiting.
+# This workflow has no App Store Connect secrets. Fork pull requests can run it.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build
+    # Sheets calls iOS 27.1 APIs (verticalBarEdge). Xcode 26 compiles that code out.
+    runs-on: xcode-27
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Check the TestFlight helpers
+        timeout-minutes: 5
+        run: python3 scripts/testflight_ci.py self-test
+
+      - name: Check export compliance
+        timeout-minutes: 2
+        run: python3 scripts/testflight_ci.py check-encryption --plist Sheets/Info.plist --project-yml project.yml
+
+      - name: Select newest Xcode
+        timeout-minutes: 5
+        run: scripts/select_xcode.sh
+
+      # Same cache key as the TestFlight workflow. Derived data is not cached.
+      - name: Cache XcodeGen
+        uses: actions/cache@v4
+        timeout-minutes: 5
+        with:
+          path: ${{ runner.tool_cache }}/sheets-xcodegen
+          key: xcodegen-2.49.0-${{ runner.os }}
+
+      - name: Install XcodeGen
+        timeout-minutes: 10
+        env:
+          XCODEGEN_PREFIX: ${{ runner.tool_cache }}/sheets-xcodegen/2.49.0
+        run: scripts/install_xcodegen.sh
+
+      - name: Generate the Xcode project
+        timeout-minutes: 5
+        run: xcodegen generate
+
+      - name: Build and run tests
+        timeout-minutes: 30
+        run: scripts/ci_build.sh
+
+      - name: Upload build logs
+        if: failure()
+        timeout-minutes: 10
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-logs
+          retention-days: 14
+          if-no-files-found: ignore
+          path: |
+            build/logs/
+            build/TestResults.xcresult

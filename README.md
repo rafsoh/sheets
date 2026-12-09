@@ -18,6 +18,12 @@ Requires Xcode with the iOS 26 SDK. The iPhone Duo layout is compiled only by Xc
 
 `scripts/testflight.sh` archives and uploads a build from the maintainer's Mac. `--bump` asks App Store Connect for the next build number. Credentials stay in `~/.appstoreconnect/`; none are stored in this repo. Pushes to `main` upload from GitHub Actions instead. See [TestFlight](#testflight).
 
+## Pull requests
+
+`.github/workflows/ci.yml` runs on every pull request. It generates the Xcode project and compiles Sheets on the `xcode-27` runner, and it runs tests when the project has a test target. It does not sign and it does not receive App Store Connect secrets.
+
+`.github/workflows/auto-merge.yml` then asks GitHub to squash-merge that pull request once the required `build` check passes. Auto-merge stays off until the repository settings in [docs/CI.md](docs/CI.md) are turned on. Fork pull requests are not auto-merged.
+
 ## TestFlight
 
 `.github/workflows/testflight.yml` runs on every push to `main` (a merged pull request) and when someone starts it by hand. It does not run on pull requests. The repository is public, so a fork's pull request must not receive these secrets. The job also checks `github.repository == 'rafsoh/sheets'` before it uses them. Changes that only touch Markdown, `docs/**`, or `LICENSE` do not upload a build.
@@ -46,7 +52,7 @@ A failed run uploads `build/logs` and any IPA under `build/export` as the `testf
 
 ### Repository secrets
 
-Set these on **rafsoh/sheets** under Settings → Secrets and variables → Actions. They use the same names and the same files as Dime. Secrets are not shared between repositories.
+Set these on **rafsoh/sheets** under Settings → Secrets and variables → Actions. They use the same names and the same files as Dime. Secrets are not shared between repositories. [docs/CI.md](docs/CI.md) is the click-by-click version: creating the API key, exporting the certificate, and turning on branch protection so a green pull request merges.
 
 | Secret | Required | What to put in it |
 | --- | --- | --- |
