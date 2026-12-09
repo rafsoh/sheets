@@ -6,7 +6,8 @@
 # Usage: scripts/appstore-screenshots/capture.sh [--skip-build] [locale ...]
 # Writes out/raw/<locale>/iphone/<screen>.png. Defaults to en-US.
 #
-# The simulator is named "Sheets Screenshots iPhone" and created on first run.
+# Uses an iPhone Pro Max that is already installed on a universal iOS runtime.
+# The xcode-27 image also has a device-specific iPhone Duo runtime, which cannot boot a Pro Max.
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -14,7 +15,6 @@ REPO="$(cd "$DIR/../.." && pwd)"
 
 BUNDLE_ID="com.rafaelsoh.sheets"
 DERIVED="$DIR/out/derived"
-SIM_NAME="Sheets Screenshots iPhone"
 
 BUILD=1
 LOCALES=()
@@ -38,74 +38,44 @@ SCREENS=(
   "dark|dark"
 )
 
-pick_device() {
+# The newest runtime on the xcode-27 image is sometimes a device-specific one
+# (the iPhone Duo). Pairing that runtime with an iPhone Pro Max fails to create.
+# Use an iPhone Pro Max that is already installed on a universal iOS runtime.
+pick_udid() {
   python3 - << 'PY'
 import json, re, subprocess, sys
 
-def simctl(*args):
-    return json.loads(subprocess.check_output(["xcrun", "simctl", "list", *args, "-j"], text=True))
+data = json.loads(subprocess.check_output(
+    ["xcrun", "simctl", "list", "devices", "available", "-j"], text=True))
 
-types = simctl("devicetypes")["devicetypes"]
-runtimes = simctl("runtimes")["runtimes"]
+def version(runtime):
+    match = re.search(r"SimRuntime\.iOS-(\d+)-(\d+)$", runtime)
+    if not match:
+        return None
+    return (int(match.group(1)), int(match.group(2)))
 
-phones = []
-for item in types:
-    name = item["name"]
-    if "iPhone" not in name:
+best = None
+for runtime, devices in data["devices"].items():
+    ver = version(runtime)
+    if ver is None:
         continue
-    score = 0
-    if "Pro Max" in name:
-        score += 100
-    elif "Pro" in name:
-        score += 40
-    match = re.search(r"(\d+)", name)
-    if match:
-        score += int(match.group(1))
-    phones.append((score, name, item["identifier"]))
-phones.sort(reverse=True)
-if not phones:
-    sys.exit("No iPhone simulator device type is installed.")
-
-ios = []
-for item in runtimes:
-    if not item.get("isAvailable", True):
-        continue
-    identifier = item["identifier"]
-    label = item.get("name", "")
-    if "iOS" not in identifier and "iOS" not in label:
-        continue
-    match = re.search(r"(\d+)[.-](\d+)", identifier)
-    version = (int(match.group(1)), int(match.group(2))) if match else (0, 0)
-    ios.append((version, identifier, label))
-ios.sort(reverse=True)
-if not ios:
-    sys.exit("No iOS simulator runtime is installed.")
-
-print(phones[0][2])
-print(ios[0][1])
-print(f"Using {phones[0][1]} on {ios[0][2]}", file=sys.stderr)
-PY
-}
-
-simulator() {
-  local udid
-  udid="$(xcrun simctl list devices -j | python3 -c "
-import json, sys
-name = sys.argv[1]
-for devices in json.load(sys.stdin)['devices'].values():
     for device in devices:
-        if device['name'] == name and device.get('isAvailable', True):
-            print(device['udid'])
-            sys.exit()
-" "$SIM_NAME")"
-  if [ -z "$udid" ]; then
-    local picked type runtime
-    picked="$(pick_device)"
-    type="$(printf '%s\n' "$picked" | sed -n '1p')"
-    runtime="$(printf '%s\n' "$picked" | sed -n '2p')"
-    udid="$(xcrun simctl create "$SIM_NAME" "$type" "$runtime")"
-  fi
-  printf '%s' "$udid"
+        name = device.get("name", "")
+        if "iPhone" not in name or "Pro Max" not in name:
+            continue
+        if not device.get("isAvailable", True):
+            continue
+        model = re.search(r"(\d+)", name)
+        model_n = int(model.group(1)) if model else 0
+        score = (ver[0], ver[1], model_n)
+        if best is None or score > best[0]:
+            best = (score, device["udid"], name, runtime)
+
+if best is None:
+    sys.exit("No available iPhone Pro Max on a universal iOS runtime.")
+print(best[1])
+print(f"Using {best[2]} ({best[3]})", file=sys.stderr)
+PY
 }
 
 width_of() {
@@ -150,7 +120,7 @@ fi
 APP="$(find "$DERIVED/Build/Products/Debug-iphonesimulator" -maxdepth 1 -name '*.app' -print -quit)"
 [ -d "$APP" ] || { echo "No simulator build in $DERIVED. Run without --skip-build." >&2; exit 1; }
 
-UDID="$(simulator)"
+UDID="$(pick_udid)" || exit 1
 echo "==> Simulator $UDID"
 xcrun simctl boot "$UDID" 2>/dev/null || true
 xcrun simctl bootstatus "$UDID" -b
