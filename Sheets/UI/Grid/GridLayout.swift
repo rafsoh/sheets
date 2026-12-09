@@ -142,6 +142,18 @@ final class GridLayout: UICollectionViewLayout {
         return CGRect(x: frame.minX - leading, y: frame.minY - top, width: frame.width + leading, height: frame.height + top)
     }
 
+    /// The outline around a block of cells.
+    func outlineFrame(rows: ClosedRange<Int>, cols: ClosedRange<Int>) -> CGRect {
+        outlineFrame(CellKey(row: rows.lowerBound, col: cols.lowerBound))
+            .union(outlineFrame(CellKey(row: rows.upperBound, col: cols.upperBound)))
+    }
+
+    /// The visual frame of a block of cells.
+    func cellFrame(rows: ClosedRange<Int>, cols: ClosedRange<Int>) -> CGRect {
+        cellFrame(CellKey(row: rows.lowerBound, col: cols.lowerBound))
+            .union(cellFrame(CellKey(row: rows.upperBound, col: cols.upperBound)))
+    }
+
     /// Returns the column whose trailing divider in the top axis is closest to `viewportPoint`, if within `tolerance`.
     func dividerHitColumn(atViewportPoint point: CGPoint, contentOffset: CGPoint, tolerance: CGFloat = 20) -> Int? {
         guard cols > 0, point.y >= 0, point.y <= headerHeight + 8, point.x >= railWidth - 4 else { return nil }

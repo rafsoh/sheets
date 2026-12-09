@@ -10,6 +10,7 @@ struct FocusableTextField: UIViewRepresentable {
     var placeholder: String?
     var keyboardType: UIKeyboardType = .default
     var returnKey: UIReturnKeyType = .default
+    var isEnabled = true
     let onReturn: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -33,6 +34,7 @@ struct FocusableTextField: UIViewRepresentable {
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.text = text
+        field.isEnabled = isEnabled
         return field
     }
 
@@ -41,6 +43,9 @@ struct FocusableTextField: UIViewRepresentable {
         coordinator.parent = self
         if field.markedTextRange == nil, field.text != text {
             field.text = text
+        }
+        if field.isEnabled != isEnabled {
+            field.isEnabled = isEnabled
         }
         if field.keyboardType != keyboardType {
             field.keyboardType = keyboardType

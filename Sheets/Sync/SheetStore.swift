@@ -11,6 +11,8 @@ final class SheetStore {
 
     private(set) var sheets: [String: Sheet] = [:]
     private var shareVersion = 0
+    /// A sheet to open, set after accepting a share link. The home screen opens it and clears this.
+    var requestedSheetID: String?
 
     var sortedSheets: [Sheet] {
         sheets.values.sorted { $0.modifiedAt > $1.modifiedAt }
@@ -24,6 +26,11 @@ final class SheetStore {
     @ObservationIgnored private var sharedState: CKSyncEngine.State.Serialization?
     @ObservationIgnored private var systemFields: [String: Data] = [:]
     @ObservationIgnored private var shareData: [String: Data] = [:]
+    /// Fields edited here and not yet confirmed by the server, keyed by record. Merging keeps these and takes the rest from the server,
+    /// so two people editing different parts of the same cell (or the title and a column width) both keep their change.
+    @ObservationIgnored private var dirtyFields: [String: Set<String>] = [:]
+    /// Sheets deleted or left here whose zone deletion hasn't been confirmed, so late fetches don't bring them back.
+    @ObservationIgnored private var deletedSheetIDs: Set<String> = []
     @ObservationIgnored private var myUserRecordName: String?
     @ObservationIgnored private var localPresence: (sheetID: String, cell: CellKey, typing: String?)?
     @ObservationIgnored private var lastPresenceSend = Date.distantPast
@@ -34,6 +41,7 @@ final class SheetStore {
 
     private static let sheetRecordName = "sheet"
     private static let presenceTTL: TimeInterval = 45
+    private static let presenceCleanupAge: TimeInterval = 60 * 60
 
     private init() {
         load()
@@ -70,7 +78,9 @@ final class SheetStore {
         sheet.title = title
         sheet.modifiedAt = .now
         sheets[sheetID] = sheet
-        enqueueSave(CKRecord.ID(recordName: Self.sheetRecordName, zoneID: sheet.zoneID), scope: sheet.scope)
+        let recordID = CKRecord.ID(recordName: Self.sheetRecordName, zoneID: sheet.zoneID)
+        markDirty(recordID, ["title"])
+        enqueueSave(recordID, scope: sheet.scope)
         didChangeLocally()
         if sheet.scope == .private, shareData[sheetID] != nil {
             let newTitle = sheet.displayTitle
@@ -90,105 +100,92 @@ final class SheetStore {
         sheet.columnWidths[col] = stored
         sheet.modifiedAt = .now
         sheets[sheetID] = sheet
-        enqueueSave(CKRecord.ID(recordName: Self.sheetRecordName, zoneID: sheet.zoneID), scope: sheet.scope)
+        let recordID = CKRecord.ID(recordName: Self.sheetRecordName, zoneID: sheet.zoneID)
+        markDirty(recordID, ["w\(col)"])
+        enqueueSave(recordID, scope: sheet.scope)
         didChangeLocally()
     }
 
-    func setCell(_ sheetID: String, _ key: CellKey, to value: String) {
-        guard var sheet = sheets[sheetID], sheet.canEdit, (sheet.cells[key] ?? "") != value else { return }
-        sheet.cells[key] = value.isEmpty ? nil : value
-        commitCell(&sheet, key)
-    }
-
-    func updateStyle(_ sheetID: String, _ key: CellKey, _ change: (inout CellStyle) -> Void) {
-        guard var sheet = sheets[sheetID], sheet.canEdit else { return }
-        var style = sheet.style(at: key)
-        change(&style)
-        guard style != sheet.style(at: key) else { return }
-        sheet.styles[key] = style.isDefault ? nil : style
-        commitCell(&sheet, key)
-    }
-
-    func fillCells(_ sheetID: String, from source: CellKey, targets: [CellKey], forward: Bool) {
-        guard var sheet = sheets[sheetID], sheet.canEdit, !targets.isEmpty else { return }
-        let sourceValue = sheet.cells[source] ?? ""
-        let sourceStyle = sheet.styles[source]
-        let generated = CellAutoFill.values(from: sourceValue, count: targets.count, forward: forward)
-        var changed = false
-        for (target, value) in zip(targets, generated) {
-            let storedValue: String? = value.isEmpty ? nil : value
-            let storedStyle: CellStyle? = (sourceStyle?.isDefault == false) ? sourceStyle : nil
-            if sheet.cells[target] != storedValue || sheet.styles[target] != storedStyle {
-                sheet.cells[target] = storedValue
-                sheet.styles[target] = storedStyle
-                let recordID = CKRecord.ID(recordName: target.recordName, zoneID: sheet.zoneID)
-                if storedValue == nil, storedStyle == nil {
-                    enqueueDelete(recordID, scope: sheet.scope)
-                } else {
-                    enqueueSave(recordID, scope: sheet.scope)
-                }
-                changed = true
+    /// Applies an edit and returns the edit that undoes it, or nil when nothing changed.
+    @discardableResult
+    func apply(_ edit: SheetEdit, to sheetID: String) -> SheetEdit? {
+        guard var sheet = sheets[sheetID], sheet.canEdit else { return nil }
+        var inverse = SheetEdit()
+        for (key, content) in edit.cells {
+            let old = sheet.content(at: key)
+            let new = content.normalized
+            guard old != new else { continue }
+            inverse.cells[key] = old
+            sheet.cells[key] = new.value
+            sheet.styles[key] = new.style
+            let recordID = CKRecord.ID(recordName: key.recordName, zoneID: sheet.zoneID)
+            markDirty(recordID, Self.changedFields(from: old, to: new))
+            if new.isEmpty {
+                enqueueDelete(recordID, scope: sheet.scope)
+            } else {
+                enqueueSave(recordID, scope: sheet.scope)
             }
         }
-        guard changed else { return }
+        if let widths = edit.columnWidths, widths != sheet.columnWidths {
+            inverse.columnWidths = sheet.columnWidths
+            let changed = Set(widths.keys).union(sheet.columnWidths.keys).filter { widths[$0] != sheet.columnWidths[$0] }
+            sheet.columnWidths = widths
+            let recordID = CKRecord.ID(recordName: Self.sheetRecordName, zoneID: sheet.zoneID)
+            markDirty(recordID, Set(changed.map { "w\($0)" }))
+            enqueueSave(recordID, scope: sheet.scope)
+        }
+        guard !inverse.isEmpty else { return nil }
         sheet.modifiedAt = .now
         sheets[sheetID] = sheet
         didChangeLocally()
+        return inverse
     }
 
     func populateGeneratedSheet(_ sheetID: String, draft: SheetDraft) {
-        guard var sheet = sheets[sheetID], sheet.canEdit, !draft.isEmpty else { return }
+        guard let sheet = sheets[sheetID], sheet.canEdit, !draft.isEmpty else { return }
 
         if sheet.title.isEmpty, !draft.title.isEmpty {
-            sheet.title = draft.title
-            enqueueSave(CKRecord.ID(recordName: Self.sheetRecordName, zoneID: sheet.zoneID), scope: sheet.scope)
+            rename(sheetID, to: draft.title)
         }
 
+        var edit = SheetEdit()
         let hasHeaders = draft.headers.contains { !$0.isEmpty }
         var rowOffset = 0
 
         if hasHeaders {
             for (col, header) in draft.headers.enumerated() where !header.isEmpty {
-                let key = CellKey(row: 0, col: col)
-                sheet.cells[key] = header
-                sheet.styles[key] = CellStyle(bold: true)
-                enqueueSave(CKRecord.ID(recordName: key.recordName, zoneID: sheet.zoneID), scope: sheet.scope)
+                edit.cells[CellKey(row: 0, col: col)] = CellContent(value: header, style: CellStyle(bold: true))
             }
             rowOffset = 1
         }
 
         for (rIndex, rowValues) in draft.rows.enumerated() {
-            let row = rIndex + rowOffset
             for (col, value) in rowValues.enumerated() where !value.isEmpty {
-                let key = CellKey(row: row, col: col)
-                sheet.cells[key] = value
                 let format = col < draft.columnFormats.count ? draft.columnFormats[col] : nil
-                let style = CellStyle(format: format)
-                sheet.styles[key] = style.isDefault ? nil : style
-                enqueueSave(CKRecord.ID(recordName: key.recordName, zoneID: sheet.zoneID), scope: sheet.scope)
+                edit.cells[CellKey(row: rIndex + rowOffset, col: col)] = CellContent(value: value, style: CellStyle(format: format))
             }
         }
 
-        sheet.modifiedAt = .now
-        sheets[sheetID] = sheet
-        didChangeLocally()
+        apply(edit, to: sheetID)
     }
 
-    private func commitCell(_ sheet: inout Sheet, _ key: CellKey) {
-        sheet.modifiedAt = .now
-        sheets[sheet.id] = sheet
-        let recordID = CKRecord.ID(recordName: key.recordName, zoneID: sheet.zoneID)
-        if sheet.cells[key] == nil, sheet.styles[key] == nil {
-            enqueueDelete(recordID, scope: sheet.scope)
-        } else {
-            enqueueSave(recordID, scope: sheet.scope)
-        }
-        didChangeLocally()
+    private static func changedFields(from old: CellContent, to new: CellContent) -> Set<String> {
+        let a = old.style ?? CellStyle()
+        let b = new.style ?? CellStyle()
+        var fields = Set<String>()
+        if (old.value ?? "") != (new.value ?? "") { fields.insert("value") }
+        if a.bold != b.bold { fields.insert("bold") }
+        if a.italic != b.italic { fields.insert("italic") }
+        if a.strikethrough != b.strikethrough { fields.insert("strikethrough") }
+        if a.format != b.format { fields.insert("format") }
+        return fields
     }
 
     func deleteSheet(_ sheetID: String) {
         guard let sheet = sheets.removeValue(forKey: sheetID) else { return }
         forgetLocalState(for: sheet.zoneID)
+        dropPendingChanges(in: sheet.zoneID, scope: sheet.scope)
+        deletedSheetIDs.insert(sheetID)
         if sheet.scope == .private {
             privateEngine?.state.add(pendingDatabaseChanges: [.deleteZone(sheet.zoneID)])
             didChangeLocally()
@@ -209,17 +206,34 @@ final class SheetStore {
 
     // MARK: - Live session
 
+    /// While a sheet is open, shared sheets are fetched every few seconds on top of push notifications, so collaborators' edits and
+    /// cursors show up within seconds. Unshared sheets rely on pushes and only check in occasionally. Rate limits are honored.
     func open(_ sheetID: String) {
         pollTask?.cancel()
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self, let sheet = self.sheets[sheetID] else { return }
-                try? await self.engine(for: sheet.scope)?.fetchChanges(.init(scope: .zoneIDs([sheet.zoneID])))
-                self.prunePresences(in: sheetID)
-                self.refreshPresenceIfIdle()
-                try? await Task.sleep(for: .seconds(2.5))
+                var delay: Double = 15
+                if self.isCollaborative(sheet) {
+                    delay = 2.5
+                    do {
+                        try await self.engine(for: sheet.scope)?.fetchChanges(.init(scope: .zoneIDs([sheet.zoneID])))
+                    } catch let error as CKError {
+                        delay = max(delay, error.retryAfterSeconds ?? 10)
+                        self.log.debug("Live fetch failed: \(error.localizedDescription)")
+                    } catch {
+                        delay = 10
+                    }
+                    self.prunePresences(in: sheetID)
+                    self.refreshPresenceIfIdle()
+                }
+                try? await Task.sleep(for: .seconds(delay))
             }
         }
+    }
+
+    private func isCollaborative(_ sheet: Sheet) -> Bool {
+        sheet.scope == .shared || sheet.isShared || shareData[sheet.id] != nil
     }
 
     func close(_ sheetID: String) {
@@ -231,7 +245,7 @@ final class SheetStore {
     func updatePresence(_ sheetID: String, cell: CellKey?, typing: String?) {
         guard let sheet = sheets[sheetID],
               sheet.canEdit,
-              sheet.isShared || shareData[sheetID] != nil,
+              isCollaborative(sheet),
               let me = myUserRecordName else { return }
         let recordID = CKRecord.ID(recordName: "p-\(me)", zoneID: sheet.zoneID)
         if let cell {
@@ -291,9 +305,21 @@ final class SheetStore {
     }
 
     func accept(_ metadata: CKShare.Metadata) async {
+        let zoneID = metadata.share.recordID.zoneID
+        if metadata.participantRole == .owner {
+            // The owner opened their own link: open the sheet rather than joining it.
+            let ownID = Sheet.id(for: CKRecordZone.ID(zoneName: zoneID.zoneName, ownerName: CKCurrentUserDefaultName))
+            if sheets[ownID] != nil { requestedSheetID = ownID }
+            return
+        }
+        let sheetID = Sheet.id(for: zoneID)
+        deletedSheetIDs.remove(sheetID)
         do {
-            _ = try await container.accept(metadata)
+            if metadata.participantStatus != .accepted {
+                _ = try await container.accept(metadata)
+            }
             try await sharedEngine?.fetchChanges()
+            if sheets[sheetID] != nil { requestedSheetID = sheetID }
         } catch {
             log.error("Couldn't accept share: \(error.localizedDescription)")
         }
@@ -379,7 +405,7 @@ final class SheetStore {
         guard var sheet = sheets[sheetID] else { return }
         if let share {
             shareData[sheetID] = try? NSKeyedArchiver.archivedData(withRootObject: share, requiringSecureCoding: true)
-            sheet.participants = Participant.list(from: share)
+            sheet.participants = Participant.list(from: share, currentUserRecordName: myUserRecordName)
         } else {
             shareData[sheetID] = nil
             sheet.participants = []
@@ -418,8 +444,43 @@ final class SheetStore {
         scope == .private ? privateEngine : sharedEngine
     }
 
+    /// Engines replaced after an account change can still deliver events; those must not touch the new account's data.
+    private func engineScope(of syncEngine: CKSyncEngine) -> Scope? {
+        if syncEngine === privateEngine { return .private }
+        if syncEngine === sharedEngine { return .shared }
+        return nil
+    }
+
     private func loadCurrentUser() async {
-        myUserRecordName = try? await container.userRecordID().recordName
+        guard let name = try? await container.userRecordID().recordName else { return }
+        myUserRecordName = name
+        // Presences and participants may have been read before we knew who we are: drop our own cursor and fix the owner's id.
+        for (id, sheet) in sheets {
+            var copy = sheet
+            copy.presences[name] = nil
+            if let data = shareData[id], let share = try? NSKeyedUnarchiver.unarchivedObject(ofClass: CKShare.self, from: data) {
+                copy.participants = Participant.list(from: share, currentUserRecordName: name)
+            }
+            if copy != sheet { sheets[id] = copy }
+        }
+    }
+
+    private func markDirty(_ recordID: CKRecord.ID, _ fields: Set<String>) {
+        guard !fields.isEmpty else { return }
+        dirtyFields[recordKey(recordID), default: []].formUnion(fields)
+    }
+
+    private func dropPendingChanges(in zoneID: CKRecordZone.ID, scope: Scope) {
+        guard let state = engine(for: scope)?.state else { return }
+        let stale = state.pendingRecordZoneChanges.filter { change in
+            switch change {
+            case .saveRecord(let id), .deleteRecord(let id):
+                return id.zoneID == zoneID
+            @unknown default:
+                return false
+            }
+        }
+        if !stale.isEmpty { state.remove(pendingRecordZoneChanges: stale) }
     }
 
     private func enqueueSave(_ recordID: CKRecord.ID, scope: Scope) {
@@ -512,53 +573,69 @@ final class SheetStore {
 
     // MARK: - Applying server changes
 
-    private func apply(_ record: CKRecord, scope: Scope) {
+    /// Applies a record from the server. While a local change to it is still unsent, fields edited here are kept and the rest
+    /// are taken from the server, and the merged result is queued to send. `force` treats the record as having a local change,
+    /// for conflicts reported when a save fails.
+    private func apply(_ record: CKRecord, scope: Scope, force: Bool = false) {
         let zoneID = record.recordID.zoneID
         let sheetID = Sheet.id(for: zoneID)
+        guard !deletedSheetIDs.contains(sheetID) else { return }
         var sheet = sheets[sheetID] ?? Sheet.empty(zoneID: zoneID, scope: scope)
-        systemFields[recordKey(record.recordID)] = record.encodedSystemFields
+        let key = recordKey(record.recordID)
+        systemFields[key] = record.encodedSystemFields
+        let pending = force || hasPendingChange(record.recordID, scope: scope)
+        if !pending { dirtyFields[key] = nil }
+        // A pending change without field tracking (from an older version) keeps everything local.
+        let dirty: Set<String>? = pending ? dirtyFields[key] : []
 
         switch record.recordType {
         case "Sheet":
-            if !hasPendingSave(record.recordID, scope: scope) {
+            guard let dirty else { break }
+            if !dirty.contains("title") {
                 sheet.title = record["title"] as? String ?? ""
-                if let encoded = record["columnWidths"] as? String,
-                   let data = encoded.data(using: .utf8),
-                   let widths = try? JSONDecoder().decode([Int: Double].self, from: data) {
-                    sheet.columnWidths = widths
-                } else {
-                    sheet.columnWidths = [:]
-                }
             }
+            var widths = Self.columnWidths(from: record)
+            for field in dirty where field.hasPrefix("w") {
+                if let col = Int(field.dropFirst()) { widths[col] = sheet.columnWidths[col] }
+            }
+            sheet.columnWidths = widths
+            if pending { enqueueSave(record.recordID, scope: scope) }
         case "Cell":
-            guard let key = CellKey(recordName: record.recordID.recordName) else { break }
-            if !hasPendingSave(record.recordID, scope: scope) {
-                let value = record["value"] as? String ?? ""
-                sheet.cells[key] = value.isEmpty ? nil : value
-                let style = CellStyle(
-                    bold: (record["bold"] as? Bool) ?? false,
-                    italic: (record["italic"] as? Bool) ?? false,
-                    strikethrough: (record["strikethrough"] as? Bool) ?? false,
-                    format: (record["format"] as? String).flatMap(CellFormatKind.init(rawValue:))
-                )
-                sheet.styles[key] = style.isDefault ? nil : style
+            guard let cell = CellKey(recordName: record.recordID.recordName) else { break }
+            let server = Self.content(from: record)
+            let merged = dirty.map { Self.merge(local: sheet.content(at: cell), server: server, dirty: $0) } ?? sheet.content(at: cell)
+            sheet.cells[cell] = merged.value
+            sheet.styles[cell] = merged.style
+            if pending {
+                if merged.isEmpty {
+                    enqueueDelete(record.recordID, scope: scope)
+                } else {
+                    enqueueSave(record.recordID, scope: scope)
+                }
             }
         case "Presence":
             let userID = String(record.recordID.recordName.dropFirst(2))
             guard userID != myUserRecordName,
                   let row = record["row"] as? Int,
                   let col = record["col"] as? Int else { break }
+            let updatedAt = record.modificationDate ?? .now
+            if updatedAt < Date.now.addingTimeInterval(-Self.presenceCleanupAge) {
+                // Someone left without clearing their cursor (the app was killed or they lost access). The owner tidies it up.
+                sheet.presences[userID] = nil
+                if scope == .private { enqueueDelete(record.recordID, scope: scope) }
+                break
+            }
             sheet.presences[userID] = Presence(
                 id: userID,
                 name: record["name"] as? String ?? "Someone",
                 cell: CellKey(row: row, col: col),
                 typing: record["typing"] as? String,
-                updatedAt: record.modificationDate ?? .now
+                updatedAt: updatedAt
             )
         case CKRecord.SystemType.share:
             if let share = record as? CKShare {
                 shareData[sheetID] = try? NSKeyedArchiver.archivedData(withRootObject: share, requiringSecureCoding: true)
-                sheet.participants = Participant.list(from: share)
+                sheet.participants = Participant.list(from: share, currentUserRecordName: myUserRecordName)
                 shareVersion += 1
             }
         default:
@@ -571,18 +648,32 @@ final class SheetStore {
         sheets[sheetID] = sheet
     }
 
-    private func applyDeletion(_ recordID: CKRecord.ID, type: CKRecord.RecordType) {
+    private func applyDeletion(_ recordID: CKRecord.ID, type: CKRecord.RecordType, scope: Scope) {
         let sheetID = Sheet.id(for: recordID.zoneID)
-        systemFields[recordKey(recordID)] = nil
+        let key = recordKey(recordID)
+        systemFields[key] = nil
         guard var sheet = sheets[sheetID] else { return }
         switch type {
         case "Sheet":
-            sheets[sheetID] = nil
+            removeSheet(zoneID: recordID.zoneID, scope: scope)
             return
         case "Cell":
-            if let key = CellKey(recordName: recordID.recordName) {
-                sheet.cells[key] = nil
-                sheet.styles[key] = nil
+            guard let cell = CellKey(recordName: recordID.recordName) else { break }
+            if hasPendingChange(recordID, scope: scope) {
+                // Someone cleared a cell this device has unsent edits to: keep the edited fields, and save them as a new record.
+                let merged = dirtyFields[key].map { Self.merge(local: sheet.content(at: cell), server: .empty, dirty: $0) } ?? sheet.content(at: cell)
+                sheet.cells[cell] = merged.value
+                sheet.styles[cell] = merged.style
+                if merged.isEmpty {
+                    engine(for: scope)?.state.remove(pendingRecordZoneChanges: [.saveRecord(recordID), .deleteRecord(recordID)])
+                    dirtyFields[key] = nil
+                } else {
+                    enqueueSave(recordID, scope: scope)
+                }
+            } else {
+                dirtyFields[key] = nil
+                sheet.cells[cell] = nil
+                sheet.styles[cell] = nil
             }
         case "Presence":
             sheet.presences[String(recordID.recordName.dropFirst(2))] = nil
@@ -596,43 +687,121 @@ final class SheetStore {
         sheets[sheetID] = sheet
     }
 
-    private func hasPendingSave(_ recordID: CKRecord.ID, scope: Scope) -> Bool {
-        engine(for: scope)?.state.pendingRecordZoneChanges.contains(.saveRecord(recordID)) ?? false
+    /// Once a save lands, the fields it carried are no longer local-only. Fields edited again while it was in flight stay dirty
+    /// and are sent again, since the engine clears the pending change when the earlier save succeeds.
+    private func settleDirtyFields(_ record: CKRecord, scope: Scope) {
+        let key = recordKey(record.recordID)
+        guard var dirty = dirtyFields[key], let sheet = sheets[Sheet.id(for: record.recordID.zoneID)] else { return }
+        switch record.recordType {
+        case "Sheet":
+            let widths = Self.columnWidths(from: record)
+            dirty = dirty.filter { field in
+                if field == "title" { return (record["title"] as? String ?? "") != sheet.title }
+                if field.hasPrefix("w"), let col = Int(field.dropFirst()) { return widths[col] != sheet.columnWidths[col] }
+                return false
+            }
+        case "Cell":
+            guard let cell = CellKey(recordName: record.recordID.recordName) else { return }
+            dirty = dirty.intersection(Self.changedFields(from: Self.content(from: record), to: sheet.content(at: cell)))
+        default:
+            dirty = []
+        }
+        dirtyFields[key] = dirty.isEmpty ? nil : dirty
+        guard !dirty.isEmpty else { return }
+        if let cell = CellKey(recordName: record.recordID.recordName), sheet.content(at: cell).isEmpty {
+            enqueueDelete(record.recordID, scope: scope)
+        } else {
+            enqueueSave(record.recordID, scope: scope)
+        }
     }
 
-    private func removeSheet(zoneID: CKRecordZone.ID) {
-        sheets[Sheet.id(for: zoneID)] = nil
+    private static func content(from record: CKRecord) -> CellContent {
+        CellContent(
+            value: record["value"] as? String,
+            style: CellStyle(
+                bold: (record["bold"] as? Bool) ?? false,
+                italic: (record["italic"] as? Bool) ?? false,
+                strikethrough: (record["strikethrough"] as? Bool) ?? false,
+                format: (record["format"] as? String).flatMap(CellFormatKind.init(rawValue:))
+            )
+        ).normalized
+    }
+
+    private static func columnWidths(from record: CKRecord) -> [Int: Double] {
+        guard let encoded = record["columnWidths"] as? String,
+              let data = encoded.data(using: .utf8),
+              let widths = try? JSONDecoder().decode([Int: Double].self, from: data) else { return [:] }
+        return widths
+    }
+
+    private static func merge(local: CellContent, server: CellContent, dirty: Set<String>) -> CellContent {
+        let mine = local.style ?? CellStyle()
+        let theirs = server.style ?? CellStyle()
+        return CellContent(
+            value: dirty.contains("value") ? local.value : server.value,
+            style: CellStyle(
+                bold: dirty.contains("bold") ? mine.bold : theirs.bold,
+                italic: dirty.contains("italic") ? mine.italic : theirs.italic,
+                strikethrough: dirty.contains("strikethrough") ? mine.strikethrough : theirs.strikethrough,
+                format: dirty.contains("format") ? mine.format : theirs.format
+            )
+        ).normalized
+    }
+
+    private func hasPendingChange(_ recordID: CKRecord.ID, scope: Scope) -> Bool {
+        guard let changes = engine(for: scope)?.state.pendingRecordZoneChanges else { return false }
+        return changes.contains(.saveRecord(recordID)) || changes.contains(.deleteRecord(recordID))
+    }
+
+    private func removeSheet(zoneID: CKRecordZone.ID, scope: Scope) {
+        let sheetID = Sheet.id(for: zoneID)
+        sheets[sheetID] = nil
+        deletedSheetIDs.remove(sheetID)
         forgetLocalState(for: zoneID)
+        dropPendingChanges(in: zoneID, scope: scope)
+        if requestedSheetID == sheetID { requestedSheetID = nil }
     }
 
     private func forgetLocalState(for zoneID: CKRecordZone.ID) {
         let prefix = "\(zoneID.ownerName)|\(zoneID.zoneName)|"
         systemFields = systemFields.filter { !$0.key.hasPrefix(prefix) }
+        dirtyFields = dirtyFields.filter { !$0.key.hasPrefix(prefix) }
         shareData[Sheet.id(for: zoneID)] = nil
     }
 
     private func handleFailedSaves(_ failures: [CKSyncEngine.Event.SentRecordZoneChanges.FailedRecordSave], engine: CKSyncEngine, scope: Scope) {
         var retries: [CKSyncEngine.PendingRecordZoneChange] = []
         var zones: [CKRecordZone] = []
+        var reverts: [CKRecord.ID] = []
         for failure in failures {
             let recordID = failure.record.recordID
             switch failure.error.code {
             case .serverRecordChanged:
+                // Someone else saved this record first: merge their fields with ours and send again.
                 if let server = failure.error.serverRecord {
-                    systemFields[recordKey(recordID)] = server.encodedSystemFields
+                    apply(server, scope: scope, force: true)
                 }
                 retries.append(.saveRecord(recordID))
             case .zoneNotFound:
-                if scope == .private {
+                if scope == .private, sheets[Sheet.id(for: recordID.zoneID)] != nil {
                     zones.append(CKRecordZone(zoneID: recordID.zoneID))
                     systemFields[recordKey(recordID)] = nil
                     retries.append(.saveRecord(recordID))
                 } else {
-                    removeSheet(zoneID: recordID.zoneID)
+                    removeSheet(zoneID: recordID.zoneID, scope: scope)
                 }
+            case .userDeletedZone:
+                // The user deleted this app's data from iCloud settings: don't bring it back.
+                removeSheet(zoneID: recordID.zoneID, scope: scope)
             case .unknownItem:
                 systemFields[recordKey(recordID)] = nil
                 retries.append(.saveRecord(recordID))
+            case .batchRequestFailed, .limitExceeded:
+                // Another record in the same atomic batch failed, or the batch was too large: resend.
+                retries.append(.saveRecord(recordID))
+            case .permissionFailure:
+                // Access was changed to view only: undo the local edit by taking the server's copy.
+                reverts.append(recordID)
             case .networkFailure, .networkUnavailable, .zoneBusy, .serviceUnavailable,
                  .notAuthenticated, .operationCancelled, .requestRateLimited:
                 break
@@ -642,6 +811,35 @@ final class SheetStore {
         }
         if !zones.isEmpty { engine.state.add(pendingDatabaseChanges: zones.map { .saveZone($0) }) }
         if !retries.isEmpty { engine.state.add(pendingRecordZoneChanges: retries) }
+        if !reverts.isEmpty { revertToServer(reverts, scope: scope) }
+    }
+
+    private func revertToServer(_ recordIDs: [CKRecord.ID], scope: Scope) {
+        let cellIDs = recordIDs.filter { CellKey(recordName: $0.recordName) != nil }
+        for id in recordIDs {
+            dirtyFields[recordKey(id)] = nil
+            engine(for: scope)?.state.remove(pendingRecordZoneChanges: [.saveRecord(id), .deleteRecord(id)])
+        }
+        guard !cellIDs.isEmpty else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let results = try await self.database(for: scope).records(for: cellIDs)
+                for (id, result) in results {
+                    switch result {
+                    case .success(let record):
+                        self.apply(record, scope: scope)
+                    case .failure(let error as CKError) where error.code == .unknownItem:
+                        self.applyDeletion(id, type: "Cell", scope: scope)
+                    case .failure:
+                        break
+                    }
+                }
+                self.scheduleSave()
+            } catch {
+                self.log.error("Couldn't restore cells after a permission change: \(error.localizedDescription)")
+            }
+        }
     }
 
     private func handleAccountChange(_ change: CKSyncEngine.Event.AccountChange) {
@@ -653,6 +851,9 @@ final class SheetStore {
             sheets = [:]
             systemFields = [:]
             shareData = [:]
+            dirtyFields = [:]
+            deletedSheetIDs = []
+            requestedSheetID = nil
             privateState = nil
             sharedState = nil
             myUserRecordName = nil
@@ -685,6 +886,8 @@ final class SheetStore {
         var shareData: [String: Data]
         var privateState: CKSyncEngine.State.Serialization?
         var sharedState: CKSyncEngine.State.Serialization?
+        var dirtyFields: [String: Set<String>]?
+        var deletedSheetIDs: Set<String>?
     }
 
     private var snapshotURL: URL {
@@ -699,6 +902,8 @@ final class SheetStore {
         shareData = snapshot.shareData
         privateState = snapshot.privateState
         sharedState = snapshot.sharedState
+        dirtyFields = snapshot.dirtyFields ?? [:]
+        deletedSheetIDs = snapshot.deletedSheetIDs ?? []
     }
 
     private func scheduleSave() {
@@ -720,7 +925,9 @@ final class SheetStore {
             systemFields: systemFields,
             shareData: shareData,
             privateState: privateState,
-            sharedState: sharedState
+            sharedState: sharedState,
+            dirtyFields: dirtyFields,
+            deletedSheetIDs: deletedSheetIDs
         )
         do {
             try FileManager.default.createDirectory(at: snapshotURL.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -733,7 +940,7 @@ final class SheetStore {
 
 extension SheetStore: CKSyncEngineDelegate {
     func handleEvent(_ event: CKSyncEngine.Event, syncEngine: CKSyncEngine) async {
-        let scope: Scope = syncEngine === privateEngine ? .private : .shared
+        guard let scope = engineScope(of: syncEngine) else { return }
         switch event {
         case .stateUpdate(let update):
             if scope == .private { privateState = update.stateSerialization } else { sharedState = update.stateSerialization }
@@ -741,29 +948,45 @@ extension SheetStore: CKSyncEngineDelegate {
         case .accountChange(let change):
             handleAccountChange(change)
         case .fetchedDatabaseChanges(let changes):
-            for deletion in changes.deletions { removeSheet(zoneID: deletion.zoneID) }
+            for deletion in changes.deletions { removeSheet(zoneID: deletion.zoneID, scope: scope) }
             scheduleSave()
         case .fetchedRecordZoneChanges(let changes):
             for modification in changes.modifications { apply(modification.record, scope: scope) }
-            for deletion in changes.deletions { applyDeletion(deletion.recordID, type: deletion.recordType) }
+            for deletion in changes.deletions { applyDeletion(deletion.recordID, type: deletion.recordType, scope: scope) }
             scheduleSave()
         case .sentRecordZoneChanges(let sent):
             for record in sent.savedRecords {
                 systemFields[recordKey(record.recordID)] = record.encodedSystemFields
+                settleDirtyFields(record, scope: scope)
             }
-            for recordID in sent.deletedRecordIDs { systemFields[recordKey(recordID)] = nil }
+            for recordID in sent.deletedRecordIDs {
+                let key = recordKey(recordID)
+                systemFields[key] = nil
+                guard let cell = CellKey(recordName: recordID.recordName) else { continue }
+                if sheets[Sheet.id(for: recordID.zoneID)]?.content(at: cell).isEmpty ?? true {
+                    dirtyFields[key] = nil
+                } else {
+                    // Typed into again while the delete was in flight.
+                    enqueueSave(recordID, scope: scope)
+                }
+            }
             handleFailedSaves(sent.failedRecordSaves, engine: syncEngine, scope: scope)
+            let deniedDeletes = sent.failedRecordDeletes.filter { $0.value.code == .permissionFailure }.map(\.key)
+            if !deniedDeletes.isEmpty { revertToServer(deniedDeletes, scope: scope) }
             scheduleSave()
         case .sentDatabaseChanges(let sent):
+            for zoneID in sent.deletedZoneIDs { deletedSheetIDs.remove(Sheet.id(for: zoneID)) }
             for failure in sent.failedZoneSaves {
                 log.error("Zone save failed: \(failure.error.localizedDescription)")
             }
+            scheduleSave()
         default:
             break
         }
     }
 
     func nextRecordZoneChangeBatch(_ context: CKSyncEngine.SendChangesContext, syncEngine: CKSyncEngine) async -> CKSyncEngine.RecordZoneChangeBatch? {
+        guard engineScope(of: syncEngine) != nil else { return nil }
         let pending = syncEngine.state.pendingRecordZoneChanges.filter { context.options.scope.contains($0) }
         return await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: pending) { recordID in
             await self.buildRecord(recordID)
