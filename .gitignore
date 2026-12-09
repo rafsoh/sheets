@@ -1,0 +1,17 @@
+.DS_Store
+build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+Sheets.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/
+*.xcuserdatad
+*.xcworkspace/xcuserdata/
+.build/
+*.ipa
+*.xcarchive
+*.dSYM.zip
+*.p8
+*.p12
+*.mobileprovision
+.env
+.env.*
