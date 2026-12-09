@@ -7,7 +7,10 @@ struct SheetView: View {
 
     @Environment(SheetStore.self) private var store
     @Environment(\.dismiss) private var dismiss
-    @State private var selection: CellKey?
+    @State private var selection: GridSelection?
+    @State private var history = EditHistory()
+    /// The last fill while it is still selected, so the toolbar can switch it between a series and copies.
+    @State private var lastFill: (request: FillRequest, result: GridSelection, entryID: UUID)?
     @State private var draft = ""
     @State private var isFocused = false
     @State private var isEditingTitle = false
@@ -88,16 +91,11 @@ struct SheetView: View {
                             peers: store.peers(in: sheetID),
                             bottomInset: (hasBottomBar ? 12 : 44) + gridHeight - cardFrame.height,
                             onTap: tap,
+                            onSelect: selectFromGrid,
                             onResizeColumn: { col, width in
                                 store.setColumnWidth(sheetID, col: col, width: width)
                             },
-                            onFill: { source, targets, forward in
-                                if isFocused {
-                                    commit(source)
-                                    isFocused = false
-                                }
-                                store.fillCells(sheetID, from: source, targets: targets, forward: forward)
-                            }
+                            onFill: fill
                         )
                         .frame(height: gridHeight)
                     }
@@ -118,17 +116,16 @@ struct SheetView: View {
                     GlassEffectContainer(spacing: 8) {
                         VStack(spacing: 8) {
                             ActionBar(
-                                style: sheet.style(at: selection),
+                                state: actionState(sheet, selection),
                                 showsFormats: $showsFormats,
-                                onMove: { move(rowBy: 0, colBy: $0) },
-                                onStyle: { path in store.updateStyle(sheetID, selection) { $0[keyPath: path].toggle() } },
-                                onFormat: { format in store.updateStyle(sheetID, selection) { $0.format = format } }
+                                onAction: perform
                             )
                             EditorBar(
                                 cellName: selection.label,
                                 text: $draft,
                                 isFocused: $isFocused,
-                                keyboardType: sheet.style(at: selection).format?.keyboardType ?? .default,
+                                keyboardType: sheet.style(at: selection.active).format?.keyboardType ?? .default,
+                                isEnabled: sheet.canEdit,
                                 onReturn: { move(rowBy: 1, colBy: 0) }
                             )
                         }
@@ -200,11 +197,9 @@ struct SheetView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
-                    if isFocused {
-                        commit(selection)
-                        isFocused = false
-                    }
+                    endEditing()
                     isPromptFocused = false
+                    isEditingTitle = false
                     showsShare = true
                 } label: {
                     Label("Share", systemImage: "square.and.arrow.up")
@@ -223,14 +218,15 @@ struct SheetView: View {
         }
         .onDisappear {
             generateTask?.cancel()
-            if isFocused { commit(selection) }
+            if isFocused { commit() }
             store.close(sheetID)
         }
-        .onChange(of: selection) {
+        .onChange(of: selection) { _, next in
             showsFormats = false
+            if let fill = lastFill, next != fill.result { lastFill = nil }
             syncPresence()
         }
-        .onChange(of: selection.map { sheet.cells[$0] ?? "" }) { _, stored in
+        .onChange(of: selection.map { sheet.cells[$0.active] ?? "" }) { _, stored in
             if !isFocused, let stored {
                 draft = stored
             }
@@ -238,7 +234,7 @@ struct SheetView: View {
         .onChange(of: draft) { if isFocused { syncPresence() } }
         .onChange(of: isFocused) { wasFocused, focused in
             if wasFocused, !focused {
-                commit(selection)
+                commit()
             }
             if !isDismissing {
                 setKeyboardHeight((focused || isPromptFocused) ? Self.lastKeyboardHeight : 0, duration: 0.38)
@@ -301,10 +297,7 @@ struct SheetView: View {
     }
 
     private func beginTitleEditing() {
-        if isFocused {
-            commit(selection)
-            isFocused = false
-        }
+        endEditing()
         isPromptFocused = false
         showsFormats = false
         selection = nil
@@ -333,41 +326,294 @@ struct SheetView: View {
     private func closeSheet() {
         isDismissing = true
         generateTask?.cancel()
-        if isFocused {
-            commit(selection)
-            isFocused = false
-        }
+        endEditing()
         isPromptFocused = false
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         dismiss()
     }
 
+    // MARK: - Selection
+
     private func tap(_ key: CellKey) {
         isPromptFocused = false
+        isEditingTitle = false
         if isFocused {
-            commit(selection)
-            selection = key
-            draft = value(at: key)
-        } else if selection == key {
-            draft = value(at: key)
-            isFocused = true
+            // Keep the keyboard up and carry on typing in the tapped cell.
+            commit()
+            select(.cell(key))
+        } else if selection?.active == key {
+            select(.cell(key))
+            if store.sheets[sheetID]?.canEdit == true {
+                isFocused = true
+            }
         } else {
-            selection = key
-            draft = value(at: key)
+            select(.cell(key))
         }
     }
 
-    private func move(rowBy rows: Int, colBy cols: Int) {
-        guard let current = selection else { return }
-        if isFocused { commit(current) }
-        let next = CellKey(row: max(0, current.row + rows), col: max(0, current.col + cols))
-        selection = next
-        draft = value(at: next)
+    /// Header taps, long-press range drags and fills choose ranges, which end any typing.
+    private func selectFromGrid(_ next: GridSelection) {
+        isPromptFocused = false
+        isEditingTitle = false
+        endEditing()
+        select(next)
     }
 
-    private func commit(_ key: CellKey?) {
-        guard let key else { return }
-        store.setCell(sheetID, key, to: draft)
+    private func select(_ next: GridSelection) {
+        selection = next
+        draft = value(at: next.active)
+    }
+
+    private func move(rowBy rows: Int, colBy cols: Int) {
+        guard let current = selection?.active else { return }
+        if isFocused { commit() }
+        select(.cell(CellKey(row: max(0, current.row + rows), col: max(0, current.col + cols))))
+    }
+
+    // MARK: - Editing
+
+    private func endEditing() {
+        guard isFocused else { return }
+        commit()
+        isFocused = false
+    }
+
+    private func commit() {
+        guard let key = selection?.active, let sheet = store.sheets[sheetID] else { return }
+        var content = sheet.content(at: key)
+        content.value = draft
+        record(SheetEdit(cells: [key: content]))
+    }
+
+    /// Applies an edit and records it for undo. Returns whether anything changed.
+    @discardableResult
+    private func record(_ edit: SheetEdit, selectionAfter: GridSelection? = nil, selectionBefore: GridSelection?? = nil) -> UUID? {
+        let before = selectionBefore ?? selection
+        guard let inverse = store.apply(edit, to: sheetID) else { return nil }
+        // Redo replays only what actually changed, so it never overwrites a collaborator's untouched cells.
+        var redo = SheetEdit()
+        for key in inverse.cells.keys { redo.cells[key] = edit.cells[key] ?? .empty }
+        if inverse.columnWidths != nil { redo.columnWidths = edit.columnWidths }
+        let entry = EditHistory.Entry(undo: inverse, redo: redo, selectionBefore: before, selectionAfter: selectionAfter ?? selection)
+        history.record(entry)
+        lastFill = nil
+        if let selectionAfter { selection = selectionAfter }
+        refreshDraft()
+        return entry.id
+    }
+
+    /// Keeps the editor bar in step with the active cell after an edit, unless the person is typing in it.
+    private func refreshDraft() {
+        guard !isFocused, let key = selection?.active else { return }
+        draft = value(at: key)
+    }
+
+    private func undo() {
+        endEditing()
+        guard let entry = history.popUndo() else { return }
+        store.apply(entry.undo, to: sheetID)
+        lastFill = nil
+        if let restored = entry.selectionBefore { selection = restored }
+        refreshDraft()
+    }
+
+    private func redo() {
+        endEditing()
+        guard let entry = history.popRedo() else { return }
+        store.apply(entry.redo, to: sheetID)
+        lastFill = nil
+        if let restored = entry.selectionAfter { selection = restored }
+        refreshDraft()
+    }
+
+    // MARK: - Toolbar
+
+    private func actionState(_ sheet: Sheet, _ selection: GridSelection) -> ActionBarState {
+        var lines: LineSelection?
+        if selection.isWholeRows, let rows = selection.rows {
+            lines = .rows(rows.count)
+        } else if selection.isWholeColumns, let cols = selection.cols {
+            lines = .columns(cols.count)
+        }
+        return ActionBarState(
+            style: combinedStyle(sheet, selection),
+            canEdit: sheet.canEdit,
+            canUndo: history.canUndo && sheet.canEdit,
+            canRedo: history.canRedo && sheet.canEdit,
+            lines: lines,
+            fillMode: lastFill.map { $0.request.mode }
+        )
+    }
+
+    /// A style shows as on only when every filled cell in the selection has it.
+    private func combinedStyle(_ sheet: Sheet, _ selection: GridSelection) -> CellStyle {
+        guard !selection.isSingleCell else { return sheet.style(at: selection.active) }
+        let keys = sheet.occupiedKeys(in: selection)
+        guard !keys.isEmpty else { return sheet.style(at: selection.active) }
+        let styles = keys.map { sheet.style(at: $0) }
+        let formats = Set(styles.map(\.format))
+        return CellStyle(
+            bold: styles.allSatisfy(\.bold),
+            italic: styles.allSatisfy(\.italic),
+            strikethrough: styles.allSatisfy(\.strikethrough),
+            format: formats.count == 1 ? (formats.first ?? nil) : nil
+        )
+    }
+
+    private func perform(_ action: SheetAction) {
+        guard let sheet = store.sheets[sheetID], let current = selection else { return }
+        switch action {
+        case .undo:
+            undo()
+        case .redo:
+            redo()
+        case .copy:
+            if isFocused { commit() }
+            copy(current)
+        case .cut:
+            endEditing()
+            copy(current)
+            clear(.all)
+        case .paste:
+            endEditing()
+            paste()
+        case .clear(let kind):
+            endEditing()
+            clear(kind)
+        case .toggle(let path):
+            let isOn = combinedStyle(sheet, current)[keyPath: path]
+            restyle { $0[keyPath: path] = !isOn }
+        case .format(let format):
+            restyle { $0.format = format }
+        case .move(let rows, let cols):
+            move(rowBy: rows, colBy: cols)
+        case .insert(let after):
+            endEditing()
+            insertLines(after: after)
+        case .deleteLines:
+            endEditing()
+            deleteLines()
+        case .fillMode(let mode):
+            changeFillMode(to: mode)
+        }
+    }
+
+    private func restyle(_ change: (inout CellStyle) -> Void) {
+        guard let sheet = store.sheets[sheetID], let current = selection else { return }
+        var edit = SheetEdit()
+        for key in sheet.styleTargets(in: current) {
+            var content = sheet.content(at: key)
+            var style = content.style ?? CellStyle()
+            change(&style)
+            content.style = style
+            edit.cells[key] = content
+        }
+        // Typing continues in the active cell, so only the style is committed here.
+        record(edit)
+    }
+
+    private func clear(_ kind: ClearKind) {
+        guard let sheet = store.sheets[sheetID], let current = selection else { return }
+        var edit = SheetEdit()
+        for key in sheet.occupiedKeys(in: current) {
+            var content = sheet.content(at: key)
+            switch kind {
+            case .contents: content.value = nil
+            case .formatting: content.style = nil
+            case .all: content = .empty
+            }
+            edit.cells[key] = content
+        }
+        record(edit)
+    }
+
+    private func copy(_ current: GridSelection) {
+        guard let sheet = store.sheets[sheetID] else { return }
+        SheetClipboard.copy(sheet.grid(of: current))
+        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+    }
+
+    /// Pastes at the selection's top-left. A single copied cell fills a whole selected block, as in other spreadsheets.
+    private func paste() {
+        guard let sheet = store.sheets[sheetID], let current = selection, let clip = SheetClipboard.read(),
+              let firstRow = clip.grid.first, !firstRow.isEmpty else { return }
+        let origin = current.topLeft
+        var edit = SheetEdit()
+        func content(_ copied: CellContent, at key: CellKey) -> CellContent {
+            // Text from other apps takes on the target cell's formatting.
+            clip.includesStyles ? copied : CellContent(value: copied.value, style: sheet.styles[key])
+        }
+        let after: GridSelection
+        if clip.grid.count == 1, firstRow.count == 1, current.isRange, !current.isSingleCell {
+            for key in sheet.styleTargets(in: current) {
+                edit.cells[key] = content(firstRow[0], at: key)
+            }
+            after = current
+        } else {
+            let width = clip.grid.map(\.count).max() ?? 1
+            for (r, row) in clip.grid.enumerated() {
+                for c in 0..<width {
+                    let key = CellKey(row: origin.row + r, col: origin.col + c)
+                    edit.cells[key] = content(c < row.count ? row[c] : .empty, at: key)
+                }
+            }
+            let end = CellKey(row: origin.row + clip.grid.count - 1, col: origin.col + width - 1)
+            after = .range(origin, end, active: origin)
+        }
+        record(edit, selectionAfter: after)
+    }
+
+    private func insertLines(after: Bool) {
+        guard let sheet = store.sheets[sheetID], let current = selection else { return }
+        if let rows = current.rows, current.cols == nil {
+            let index = after ? rows.upperBound + 1 : rows.lowerBound
+            record(sheet.insertingRows(at: index, count: rows.count), selectionAfter: .wholeRows(index, index + rows.count - 1))
+        } else if let cols = current.cols, current.rows == nil {
+            let index = after ? cols.upperBound + 1 : cols.lowerBound
+            record(sheet.insertingColumns(at: index, count: cols.count), selectionAfter: .wholeColumns(index, index + cols.count - 1))
+        }
+    }
+
+    private func deleteLines() {
+        guard let sheet = store.sheets[sheetID], let current = selection else { return }
+        if let rows = current.rows, current.cols == nil {
+            record(sheet.deletingRows(rows))
+        } else if let cols = current.cols, current.rows == nil {
+            record(sheet.deletingColumns(cols))
+        }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    }
+
+    // MARK: - Fill
+
+    private func fill(_ request: FillRequest) {
+        isPromptFocused = false
+        isEditingTitle = false
+        endEditing()
+        guard let sheet = store.sheets[sheetID] else { return }
+        let active = selection?.active ?? CellKey(row: request.rows.lowerBound, col: request.cols.lowerBound)
+        let result = GridSelection.range(rows: request.resultRows, cols: request.resultCols, active: active)
+        let plan = CellAutoFill.plan(request, cells: sheet.cells, styles: sheet.styles)
+        let entryID = record(SheetEdit(cells: plan), selectionAfter: result)
+        // The filled block stays selected, so the toolbar acts on all of it.
+        select(result)
+        if let entryID {
+            lastFill = (request, result, entryID)
+        }
+    }
+
+    /// Swaps the last fill between a series and plain copies, as one undo step.
+    private func changeFillMode(to mode: FillMode) {
+        guard var fill = lastFill, fill.request.mode != mode,
+              history.lastUndoID == fill.entryID,
+              let entry = history.discardLastUndo() else { return }
+        store.apply(entry.undo, to: sheetID)
+        guard let sheet = store.sheets[sheetID] else { return }
+        fill.request.mode = mode
+        let plan = CellAutoFill.plan(fill.request, cells: sheet.cells, styles: sheet.styles)
+        if let entryID = record(SheetEdit(cells: plan), selectionAfter: fill.result, selectionBefore: .some(entry.selectionBefore)) {
+            lastFill = (fill.request, fill.result, entryID)
+        }
     }
 
     private func value(at key: CellKey) -> String {
@@ -375,7 +621,72 @@ struct SheetView: View {
     }
 
     private func syncPresence() {
-        store.updatePresence(sheetID, cell: selection, typing: isFocused ? draft : nil)
+        store.updatePresence(sheetID, cell: selection?.active, typing: isFocused ? draft : nil)
+    }
+}
+
+/// Undo and redo for one open sheet. Each entry remembers the selection on either side so undo puts the cursor back too.
+struct EditHistory {
+    struct Entry: Identifiable {
+        let id = UUID()
+        var undo: SheetEdit
+        var redo: SheetEdit
+        var selectionBefore: GridSelection?
+        var selectionAfter: GridSelection?
+    }
+
+    private static let limit = 200
+
+    private(set) var undoStack: [Entry] = []
+    private(set) var redoStack: [Entry] = []
+
+    var canUndo: Bool { !undoStack.isEmpty }
+    var canRedo: Bool { !redoStack.isEmpty }
+    var lastUndoID: UUID? { undoStack.last?.id }
+
+    mutating func record(_ entry: Entry) {
+        undoStack.append(entry)
+        if undoStack.count > Self.limit { undoStack.removeFirst(undoStack.count - Self.limit) }
+        redoStack.removeAll()
+    }
+
+    mutating func popUndo() -> Entry? {
+        guard let entry = undoStack.popLast() else { return nil }
+        redoStack.append(entry)
+        return entry
+    }
+
+    mutating func popRedo() -> Entry? {
+        guard let entry = redoStack.popLast() else { return nil }
+        undoStack.append(entry)
+        return entry
+    }
+
+    /// Removes the last entry without making it redoable, for replacing it.
+    mutating func discardLastUndo() -> Entry? {
+        undoStack.popLast()
+    }
+}
+
+/// Copies ranges as tab-separated text that other spreadsheet apps paste, and keeps styles for pastes within Sheets.
+@MainActor
+enum SheetClipboard {
+    private static var stored: (changeCount: Int, grid: [[CellContent]])?
+
+    static func copy(_ grid: [[CellContent]]) {
+        let pasteboard = UIPasteboard.general
+        pasteboard.string = TSV.encode(grid.map { row in row.map { $0.value ?? "" } })
+        stored = (pasteboard.changeCount, grid)
+    }
+
+    /// Reads the clipboard. Content copied in Sheets is recognized without reading the pasteboard, so it pastes without a prompt.
+    static func read() -> (grid: [[CellContent]], includesStyles: Bool)? {
+        let pasteboard = UIPasteboard.general
+        if let stored, stored.changeCount == pasteboard.changeCount {
+            return (stored.grid, true)
+        }
+        guard pasteboard.hasStrings, let text = pasteboard.string else { return nil }
+        return (TSV.decode(text).map { row in row.map { CellContent(value: $0) } }, false)
     }
 }
 

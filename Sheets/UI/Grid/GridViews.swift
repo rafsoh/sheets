@@ -123,6 +123,14 @@ final class GridCell: UICollectionViewCell {
     }
 }
 
+enum GutterState {
+    case normal
+    /// The row or column holds part of the selection.
+    case highlighted
+    /// The whole row or column is selected.
+    case selected
+}
+
 final class GutterView: UICollectionReusableView {
     static let reuseID = "gutter"
 
@@ -130,6 +138,7 @@ final class GutterView: UICollectionReusableView {
     private let pill = UIView()
     private let label = UILabel()
     private var zoomScale: CGFloat = 1.0
+    private var state: GutterState = .normal
 
     private struct FontKey: Hashable {
         let isSelected: Bool
@@ -158,30 +167,47 @@ final class GutterView: UICollectionReusableView {
         addSubview(pill)
         label.textAlignment = .center
         pill.addSubview(label)
+        isAccessibilityElement = true
+        accessibilityTraits = .button
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func configure(text: String, isSelected: Bool, zoomScale: CGFloat) {
+    func configure(text: String, state: GutterState, zoomScale: CGFloat) {
         self.zoomScale = zoomScale
+        self.state = state
         label.text = text
-        label.font = Self.font(isSelected: isSelected, zoomScale: zoomScale)
-        label.textColor = isSelected ? .sheetsAccent : .sheetsInk3
+        label.font = Self.font(isSelected: state != .normal, zoomScale: zoomScale)
+        let color: UIColor = switch state {
+        case .normal: .sheetsInk3
+        case .highlighted: .sheetsAccent
+        case .selected: .white
+        }
+        label.textColor = color
+        pill.backgroundColor = state == .selected ? .sheetsAccent : .clear
+        accessibilityLabel = text.isEmpty ? "Select all" : text
+        accessibilityTraits = state == .selected ? [.button, .selected] : .button
         setNeedsLayout()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         guard !label.text.isNilOrEmpty else {
-            pill.frame = .zero
+            // The corner shows a small filled square while everything is selected.
+            let side = max(8, 10 * zoomScale)
+            pill.frame = state == .selected
+                ? CGRect(x: (bounds.width - side) / 2, y: (bounds.height - side) / 2, width: side, height: side)
+                : .zero
+            pill.layer.cornerRadius = 3
             return
         }
+        pill.layer.cornerRadius = 6
         let size = label.sizeThatFits(CGSize(width: bounds.width, height: bounds.height))
         let padX = max(6, 14 * zoomScale)
         let padY = max(2, 4 * zoomScale)
         let pillSize = CGSize(
-            width: min(bounds.width, ceil(size.width) + padX),
-            height: min(bounds.height, ceil(size.height) + padY)
+            width: min(bounds.width - 4, ceil(size.width) + padX),
+            height: min(bounds.height - 4, ceil(size.height) + padY)
         )
         pill.frame = CGRect(
             x: (bounds.width - pillSize.width) / 2,
@@ -190,6 +216,30 @@ final class GutterView: UICollectionReusableView {
             height: pillSize.height
         )
         label.frame = pill.bounds
+    }
+}
+
+/// A light accent wash over a selected range, leaving the active cell clear as other spreadsheets do.
+final class RangeTintView: UIView {
+    private let maskLayer = CAShapeLayer()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .sheetsAccentSoft
+        maskLayer.fillRule = .evenOdd
+        maskLayer.fillColor = UIColor.black.cgColor
+        layer.mask = maskLayer
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func configure(frame: CGRect, hole: CGRect) {
+        self.frame = frame
+        let path = UIBezierPath(rect: CGRect(origin: .zero, size: frame.size))
+        path.append(UIBezierPath(rect: hole.offsetBy(dx: -frame.minX, dy: -frame.minY)))
+        maskLayer.frame = CGRect(origin: .zero, size: frame.size)
+        maskLayer.path = path.cgPath
     }
 }
 

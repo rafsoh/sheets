@@ -83,11 +83,19 @@ struct HomeView: View {
         }
         .readsVerticalBar($usesVerticalBar)
         .environment(\.usesVerticalBar, usesVerticalBar)
+        .onChange(of: store.requestedSheetID, initial: true) { _, requested in
+            // A share link was accepted: open that sheet.
+            guard let requested else { return }
+            store.requestedSheetID = nil
+            sharingSheetID = nil
+            openSheetID = requested
+        }
         .fullScreenCover(isPresented: Binding(get: { openSheetID != nil }, set: { if !$0 { openSheetID = nil } })) {
             if let openSheetID {
                 NavigationStack {
                     SheetView(sheetID: openSheetID)
                 }
+                .id(openSheetID)
                 .ignoresSafeArea(.keyboard)
             }
         }

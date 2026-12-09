@@ -8,6 +8,7 @@ struct ShareSheetView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var errorMessage: String?
     @State private var copied = false
+    @State private var isPreparingInvite = false
     @State private var usesVerticalBar = VerticalBar.isActiveInKeyWindow
 
     var body: some View {
@@ -72,13 +73,12 @@ struct ShareSheetView: View {
             if isOwner {
                 RowDivider()
                 Button {
-                    ActivityPresenter.shareSheet(sheet, store: store) {
-                        Task { await store.refreshShare(for: sheetID) }
-                    }
+                    invite()
                 } label: {
-                    RowLabel(icon: "plus", title: "Invite people")
+                    RowLabel(icon: "plus", title: "Invite people", isBusy: isPreparingInvite)
                 }
                 .buttonStyle(.plain)
+                .disabled(isPreparingInvite)
             }
         }
     }
@@ -214,6 +214,19 @@ struct ShareSheetView: View {
         .buttonStyle(.plain)
     }
 
+    /// Fetches the server's copy of the share first, so the system invite sheet never works from a stale change tag.
+    private func invite() {
+        isPreparingInvite = true
+        Task {
+            await store.refreshShare(for: sheetID)
+            isPreparingInvite = false
+            guard let sheet = store.sheets[sheetID] else { return }
+            ActivityPresenter.shareSheet(sheet, store: store) {
+                Task { await store.refreshShare(for: sheetID) }
+            }
+        }
+    }
+
     private func run(_ work: @escaping () async throws -> Void) {
         Task {
             do {
@@ -254,6 +267,7 @@ private struct RowIcon: View {
 private struct RowLabel: View {
     let icon: String
     let title: String
+    var isBusy = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -262,6 +276,9 @@ private struct RowLabel: View {
                 .font(.allo(16, .semibold))
                 .foregroundStyle(Color.ink)
             Spacer(minLength: 0)
+            if isBusy {
+                ProgressView()
+            }
         }
         .padding(.horizontal, 16)
         .frame(minHeight: 56)

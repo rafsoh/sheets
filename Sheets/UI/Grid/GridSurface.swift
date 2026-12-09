@@ -6,23 +6,25 @@ struct GridSnapshot {
     var cells: [CellKey: String] = [:]
     var styles: [CellKey: CellStyle] = [:]
     var columnWidths: [Int: CGFloat] = [:]
-    var selection: CellKey?
+    var selection: GridSelection?
     var editingText: String?
     var peers: [Presence] = []
     var bottomInset: CGFloat = 0
     var rows = 0
     var cols = 0
+    var canEdit = true
 }
 
 struct GridSurface: UIViewRepresentable {
     let sheet: Sheet
-    let selection: CellKey?
+    let selection: GridSelection?
     let editingText: String?
     let peers: [Presence]
     let bottomInset: CGFloat
     let onTap: (CellKey) -> Void
+    let onSelect: (GridSelection) -> Void
     let onResizeColumn: (Int, Double) -> Void
-    let onFill: (CellKey, [CellKey], Bool) -> Void
+    let onFill: (FillRequest) -> Void
 
     func makeCoordinator() -> GridController { GridController() }
 
@@ -33,8 +35,11 @@ struct GridSurface: UIViewRepresentable {
     func updateUIView(_ collectionView: UICollectionView, context: Context) {
         let controller = context.coordinator
         controller.onTap = onTap
+        controller.onSelect = onSelect
         controller.onResizeColumn = onResizeColumn
         controller.onFill = onFill
+        let lastRow = selection?.rows?.upperBound ?? selection?.active.row ?? 0
+        let lastCol = selection?.cols?.upperBound ?? selection?.active.col ?? 0
         controller.apply(GridSnapshot(
             cells: sheet.cells,
             styles: sheet.styles,
@@ -43,8 +48,9 @@ struct GridSurface: UIViewRepresentable {
             editingText: editingText,
             peers: peers,
             bottomInset: bottomInset,
-            rows: max(60, sheet.maxRow + 30, (selection?.row ?? 0) + 30),
-            cols: max(12, sheet.maxCol + 4, (selection?.col ?? 0) + 4)
+            rows: max(60, sheet.maxRow + 30, lastRow + 30),
+            cols: max(12, sheet.maxCol + 4, lastCol + 4),
+            canEdit: sheet.canEdit
         ))
     }
 }
@@ -169,12 +175,14 @@ private final class FillHandleGestureRecognizer: UIGestureRecognizer {
 final class GridController: NSObject, UICollectionViewDataSource, UICollectionViewDelegate, UIGestureRecognizerDelegate {
     let collectionView: UICollectionView
     var onTap: (CellKey) -> Void = { _ in }
+    var onSelect: (GridSelection) -> Void = { _ in }
     var onResizeColumn: (Int, Double) -> Void = { _, _ in }
-    var onFill: (CellKey, [CellKey], Bool) -> Void = { _, _, _ in }
+    var onFill: (FillRequest) -> Void = { _ in }
 
     private let layout = GridLayout()
     private var snapshot = GridSnapshot()
     private let selectionView = OutlineView()
+    private let rangeTintView = RangeTintView()
     private let fillPreviewView = FillPreviewView()
     private let resizeOverlay = ColumnResizeOverlay()
     private var peerViews: [String: PeerMarkerView] = [:]
@@ -182,16 +190,37 @@ final class GridController: NSObject, UICollectionViewDataSource, UICollectionVi
     private let resizeGesture = ColumnResizeGestureRecognizer()
     private let fillGesture = FillHandleGestureRecognizer()
     private lazy var pinchGesture = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+    private lazy var axisTapGesture = UITapGestureRecognizer(target: self, action: #selector(handleAxisTap(_:)))
+    private lazy var rangeGesture = UILongPressGestureRecognizer(target: self, action: #selector(handleRangeDrag(_:)))
     private var activeResizeCol: Int?
     private var resizeStartBaseWidth: CGFloat = GridMetrics.baseColWidth
     private let resizeHaptic = UIImpactFeedbackGenerator(style: .light)
-    private let fillStepHaptic = UISelectionFeedbackGenerator()
-    private var fillSource: CellKey?
-    private var fillTargets: [CellKey] = []
-    private var fillForward: Bool = true
+    private let stepHaptic = UISelectionFeedbackGenerator()
+
+    /// The range being filled from while the fill handle is dragged.
+    private var fillSource: (rows: ClosedRange<Int>, cols: ClosedRange<Int>, active: CellKey)?
+    private var fillRequest: FillRequest?
+
+    /// Where a long-press range drag started.
+    private enum RangeAnchor {
+        case cell(CellKey)
+        case row(Int)
+        case column(Int)
+    }
+    private var rangeAnchor: RangeAnchor?
+    private var lastDragSelection: GridSelection?
+
+    /// The finger's position in the visible grid during a drag, kept so autoscroll can re-hit-test as content moves under it.
+    private var dragViewportPoint: CGPoint = .zero
+    private var autoscrollLink: CADisplayLink?
+    /// Rows and columns added while dragging past the end of the grid, kept until the drag ends.
+    private var minimumRows = 0
+    private var minimumCols = 0
 
     private var pinchLastTouchCount = 0
     private var wasOverlayOverscrolling = false
+
+    private var isDragging: Bool { fillSource != nil || rangeAnchor != nil }
 
     override init() {
         let collectionView = GridCollectionView(frame: .zero, collectionViewLayout: layout)
@@ -211,6 +240,10 @@ final class GridController: NSObject, UICollectionViewDataSource, UICollectionVi
         for kind in [GridLayout.columnHeaderKind, GridLayout.rowHeaderKind, GridLayout.cornerKind] {
             collectionView.register(GutterView.self, forSupplementaryViewOfKind: kind, withReuseIdentifier: GutterView.reuseID)
         }
+
+        rangeTintView.layer.zPosition = 4
+        rangeTintView.isHidden = true
+        collectionView.addSubview(rangeTintView)
 
         selectionView.color = .sheetsAccent
         selectionView.showsFillHandle = true
@@ -235,7 +268,7 @@ final class GridController: NSObject, UICollectionViewDataSource, UICollectionVi
         collectionView.panGestureRecognizer.require(toFail: resizeGesture)
 
         fillGesture.hitTestHandle = { [weak self] contentPoint in
-            guard let self, !self.selectionView.isHidden else { return false }
+            guard let self, !self.selectionView.isHidden, self.selectionView.showsFillHandle else { return false }
             let handleCenter = CGPoint(x: self.selectionView.frame.maxX - 1, y: self.selectionView.frame.maxY - 1)
             let viewportX = handleCenter.x - self.collectionView.contentOffset.x
             let viewportY = handleCenter.y - self.collectionView.contentOffset.y
@@ -249,6 +282,15 @@ final class GridController: NSObject, UICollectionViewDataSource, UICollectionVi
         pinchGesture.delegate = self
         collectionView.addGestureRecognizer(pinchGesture)
 
+        axisTapGesture.delegate = self
+        collectionView.addGestureRecognizer(axisTapGesture)
+
+        rangeGesture.minimumPressDuration = 0.35
+        rangeGesture.delegate = self
+        rangeGesture.require(toFail: fillGesture)
+        rangeGesture.require(toFail: resizeGesture)
+        collectionView.addGestureRecognizer(rangeGesture)
+
         collectionView.onResize = { [weak self] in
             guard let self, let selection = self.snapshot.selection else { return }
             self.reveal(selection, animated: false)
@@ -258,13 +300,15 @@ final class GridController: NSObject, UICollectionViewDataSource, UICollectionVi
     func apply(_ next: GridSnapshot) {
         let previous = snapshot
         snapshot = next
+        let rows = max(next.rows, minimumRows)
+        let cols = max(next.cols, minimumCols)
 
-        let dimensionsChanged = next.rows != layout.rows || next.cols != layout.cols
+        let dimensionsChanged = rows != layout.rows || cols != layout.cols
         let widthsChanged = activeResizeCol == nil && next.columnWidths != layout.columnWidths
 
         if dimensionsChanged {
-            layout.rows = next.rows
-            layout.cols = next.cols
+            layout.rows = rows
+            layout.cols = cols
             if activeResizeCol == nil {
                 layout.columnWidths = next.columnWidths
             }
@@ -285,12 +329,121 @@ final class GridController: NSObject, UICollectionViewDataSource, UICollectionVi
 
         layoutOverlays()
 
-        if let selection = next.selection, selection != previous.selection || insetChanged {
+        if let selection = next.selection, !isDragging, selection.active != previous.selection?.active || insetChanged {
             reveal(selection, animated: previous.selection != nil)
         }
     }
 
+    // MARK: - Geometry
+
+    private func viewportPoint(forContentPoint point: CGPoint) -> CGPoint {
+        CGPoint(x: point.x - collectionView.contentOffset.x, y: point.y - collectionView.contentOffset.y)
+    }
+
+    private func contentPoint(forViewportPoint point: CGPoint) -> CGPoint {
+        CGPoint(x: point.x + collectionView.contentOffset.x, y: point.y + collectionView.contentOffset.y)
+    }
+
+    /// Grows the grid while a drag nears its last row or column, so fills and selections can run past what's on screen.
+    private func ensureCapacity(for key: CellKey) {
+        var changed = false
+        if key.row >= layout.rows - 3 {
+            minimumRows = key.row + 30
+            layout.rows = max(layout.rows, minimumRows)
+            changed = true
+        }
+        if key.col >= layout.cols - 2 {
+            minimumCols = key.col + 6
+            layout.cols = max(layout.cols, minimumCols)
+            changed = true
+        }
+        if changed {
+            collectionView.reloadData()
+            collectionView.layoutIfNeeded()
+        }
+    }
+
     // MARK: - Gestures
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard gestureRecognizer === axisTapGesture else { return true }
+        // Only header and row-number touches reach the axis tap, so taps on cells are never delayed.
+        let point = viewportPoint(forContentPoint: touch.location(in: collectionView))
+        return point.x < layout.railWidth || point.y < layout.headerHeight
+    }
+
+    @objc private func handleAxisTap(_ gesture: UITapGestureRecognizer) {
+        guard gesture.state == .ended else { return }
+        selectAxis(atViewportPoint: viewportPoint(forContentPoint: gesture.location(in: collectionView)))
+    }
+
+    /// Tapping a column letter selects the column, a row number the row, and the corner everything.
+    private func selectAxis(atViewportPoint point: CGPoint) {
+        let inHeader = point.y < layout.headerHeight
+        let inRail = point.x < layout.railWidth
+        guard inHeader || inRail else { return }
+        let key = layout.cellKey(atContentPoint: contentPoint(forViewportPoint: point))
+        let selection: GridSelection
+        if inHeader, inRail {
+            selection = .all
+        } else if inHeader, let key {
+            selection = .wholeColumns(key.col, key.col)
+        } else if let key {
+            selection = .wholeRows(key.row, key.row)
+        } else {
+            return
+        }
+        stepHaptic.selectionChanged()
+        onSelect(selection)
+    }
+
+    @objc private func handleRangeDrag(_ gesture: UILongPressGestureRecognizer) {
+        dragViewportPoint = viewportPoint(forContentPoint: gesture.location(in: collectionView))
+        switch gesture.state {
+        case .began:
+            let point = dragViewportPoint
+            guard let key = layout.cellKey(atContentPoint: contentPoint(forViewportPoint: point)) else { return }
+            if point.y < layout.headerHeight {
+                guard point.x >= layout.railWidth else { return }
+                rangeAnchor = .column(key.col)
+            } else if point.x < layout.railWidth {
+                rangeAnchor = .row(key.row)
+            } else {
+                rangeAnchor = .cell(key)
+            }
+            // Stop the scroll view so the finger extends the selection instead of panning.
+            collectionView.isScrollEnabled = false
+            resizeHaptic.impactOccurred()
+            lastDragSelection = nil
+            updateRangeDrag()
+            startAutoscroll()
+
+        case .changed:
+            updateRangeDrag()
+
+        case .ended, .cancelled, .failed:
+            endDrag()
+
+        default:
+            break
+        }
+    }
+
+    private func updateRangeDrag() {
+        guard let anchor = rangeAnchor,
+              let hovered = layout.cellKey(atContentPoint: contentPoint(forViewportPoint: dragViewportPoint)) else { return }
+        let next: GridSelection
+        switch anchor {
+        case .cell(let start): next = .range(start, hovered, active: start)
+        case .row(let start): next = .wholeRows(start, hovered.row)
+        case .column(let start): next = .wholeColumns(start, hovered.col)
+        }
+        ensureCapacity(for: hovered)
+        guard next != lastDragSelection else { return }
+        if lastDragSelection != nil { stepHaptic.selectionChanged() }
+        lastDragSelection = next
+        onSelect(next)
+    }
 
     @objc private func handleColumnResize(_ gesture: ColumnResizeGestureRecognizer) {
         switch gesture.state {
@@ -299,12 +452,14 @@ final class GridController: NSObject, UICollectionViewDataSource, UICollectionVi
             activeResizeCol = col
             resizeStartBaseWidth = layout.baseColumnWidth(for: col)
             resizeHaptic.prepare()
-            resizeHaptic.impactOccurred()
             positionResizeOverlay(for: col)
-            resizeOverlay.setVisible(true)
 
         case .changed:
             guard let col = activeResizeCol else { return }
+            if resizeOverlay.isHidden {
+                resizeHaptic.impactOccurred()
+                resizeOverlay.setVisible(true)
+            }
             let delta = (gesture.currentViewportX - gesture.startViewportX) / layout.zoomScale
             let nextWidth = min(max(resizeStartBaseWidth + delta, GridMetrics.minColWidth), GridMetrics.maxColWidth)
             layout.columnWidths[col] = nextWidth
@@ -317,9 +472,14 @@ final class GridController: NSObject, UICollectionViewDataSource, UICollectionVi
             guard let col = activeResizeCol else { return }
             let finalWidth = layout.baseColumnWidth(for: col)
             activeResizeCol = nil
-            resizeOverlay.setVisible(false)
+            if !resizeOverlay.isHidden { resizeOverlay.setVisible(false) }
             clampContentOffset()
-            onResizeColumn(col, Double(finalWidth))
+            if gesture.state == .ended, abs(gesture.currentViewportX - gesture.startViewportX) < 4 {
+                // A tap near a divider is still a tap on the column letter.
+                selectAxis(atViewportPoint: CGPoint(x: gesture.startViewportX, y: layout.headerHeight / 2))
+            } else {
+                onResizeColumn(col, Double(finalWidth))
+            }
 
         default:
             break
@@ -336,96 +496,166 @@ final class GridController: NSObject, UICollectionViewDataSource, UICollectionVi
     }
 
     @objc private func handleFillDrag(_ gesture: FillHandleGestureRecognizer) {
+        dragViewportPoint = viewportPoint(forContentPoint: gesture.currentContentPoint)
         switch gesture.state {
         case .began:
-            guard let source = snapshot.selection else { return }
-            fillSource = source
-            fillTargets = []
-            fillForward = true
+            guard let selection = snapshot.selection, let rows = selection.rows, let cols = selection.cols else { return }
+            fillSource = (rows, cols, selection.active)
+            fillRequest = nil
+            collectionView.isScrollEnabled = false
             resizeHaptic.prepare()
             resizeHaptic.impactOccurred()
-            fillStepHaptic.prepare()
+            stepHaptic.prepare()
+            startAutoscroll()
 
         case .changed:
-            guard let source = fillSource else { return }
-            let point = gesture.currentContentPoint
-            guard let hovered = layout.cellKey(atContentPoint: point) else { return }
-            let sourceFrame = layout.cellFrame(source)
-
-            let dxOut = max(0, max(sourceFrame.minX - point.x, point.x - sourceFrame.maxX))
-            let dyOut = max(0, max(sourceFrame.minY - point.y, point.y - sourceFrame.maxY))
-
-            var nextTargets: [CellKey] = []
-            var nextForward = true
-
-            if dxOut > 0 || dyOut > 0 {
-                if dyOut >= dxOut {
-                    if hovered.row > source.row {
-                        nextForward = true
-                        nextTargets = ((source.row + 1)...hovered.row).map { CellKey(row: $0, col: source.col) }
-                    } else if hovered.row < source.row {
-                        nextForward = false
-                        nextTargets = (hovered.row..<source.row).reversed().map { CellKey(row: $0, col: source.col) }
-                    }
-                } else {
-                    if hovered.col > source.col {
-                        nextForward = true
-                        nextTargets = ((source.col + 1)...hovered.col).map { CellKey(row: source.row, col: $0) }
-                    } else if hovered.col < source.col {
-                        nextForward = false
-                        nextTargets = (hovered.col..<source.col).reversed().map { CellKey(row: source.row, col: $0) }
-                    }
-                }
-            }
-
-            if nextTargets != fillTargets {
-                fillTargets = nextTargets
-                fillForward = nextForward
-                if !nextTargets.isEmpty {
-                    fillStepHaptic.selectionChanged()
-                }
-                updateFillPreview(source: source, targets: nextTargets, forward: nextForward)
-            }
+            updateFillTargets()
 
         case .ended:
-            if let source = fillSource, !fillTargets.isEmpty {
-                let targets = fillTargets
-                let forward = fillForward
-                clearFillDrag()
+            if let request = fillRequest {
+                endDrag()
                 resizeHaptic.impactOccurred()
-                onFill(source, targets, forward)
+                onFill(request)
             } else {
-                clearFillDrag()
+                endDrag()
             }
 
         case .cancelled, .failed:
-            clearFillDrag()
+            endDrag()
 
         default:
             break
         }
     }
 
-    private func updateFillPreview(source: CellKey, targets: [CellKey], forward: Bool) {
-        guard let last = targets.last else {
+    /// Works out the fill from where the finger is: whichever side of the source it is furthest past wins, as in other spreadsheets.
+    private func updateFillTargets() {
+        guard let source = fillSource else { return }
+        let point = contentPoint(forViewportPoint: dragViewportPoint)
+        guard let hovered = layout.cellKey(atContentPoint: point) else { return }
+        let sourceFrame = layout.cellFrame(rows: source.rows, cols: source.cols)
+
+        let dxOut = max(0, max(sourceFrame.minX - point.x, point.x - sourceFrame.maxX))
+        let dyOut = max(0, max(sourceFrame.minY - point.y, point.y - sourceFrame.maxY))
+
+        var next: FillRequest?
+        if dxOut > 0 || dyOut > 0 {
+            if dyOut >= dxOut {
+                if hovered.row > source.rows.upperBound {
+                    next = FillRequest(rows: source.rows, cols: source.cols, direction: .down, count: hovered.row - source.rows.upperBound)
+                } else if hovered.row < source.rows.lowerBound {
+                    next = FillRequest(rows: source.rows, cols: source.cols, direction: .up, count: source.rows.lowerBound - hovered.row)
+                }
+            } else {
+                if hovered.col > source.cols.upperBound {
+                    next = FillRequest(rows: source.rows, cols: source.cols, direction: .right, count: hovered.col - source.cols.upperBound)
+                } else if hovered.col < source.cols.lowerBound {
+                    next = FillRequest(rows: source.rows, cols: source.cols, direction: .left, count: source.cols.lowerBound - hovered.col)
+                }
+            }
+        }
+        ensureCapacity(for: hovered)
+
+        guard next != fillRequest else { return }
+        fillRequest = next
+        if next != nil { stepHaptic.selectionChanged() }
+        updateFillPreview()
+    }
+
+    private func updateFillPreview() {
+        guard let request = fillRequest, let source = fillSource else {
             fillPreviewView.isHidden = true
             return
         }
-        let sourceOutline = layout.outlineFrame(source)
-        let lastOutline = layout.outlineFrame(last)
-        let unionFrame = sourceOutline.union(lastOutline)
-        let rawSource = snapshot.cells[source] ?? ""
-        let previewRaw = CellAutoFill.values(from: rawSource, count: targets.count, forward: forward).last ?? ""
-        let style = snapshot.styles[source] ?? CellStyle()
-        let previewDisplay = CellFormatter.display(previewRaw, format: style.format)
-        fillPreviewView.configure(frame: unionFrame, preview: previewDisplay)
+        let frame = layout.outlineFrame(rows: request.resultRows, cols: request.resultCols)
+        // Preview the farthest value in the active cell's line.
+        let line = request.direction.isVertical ? source.active.col : source.active.row
+        let previewRaw = CellAutoFill.preview(request, line: line, cells: snapshot.cells)
+        let styleKey = request.direction.isVertical
+            ? CellKey(row: request.direction.isForward ? source.rows.upperBound : source.rows.lowerBound, col: line)
+            : CellKey(row: line, col: request.direction.isForward ? source.cols.upperBound : source.cols.lowerBound)
+        let style = snapshot.styles[styleKey] ?? CellStyle()
+        fillPreviewView.configure(frame: frame, preview: CellFormatter.display(previewRaw, format: style.format))
         fillPreviewView.isHidden = false
     }
 
-    private func clearFillDrag() {
+    private func endDrag() {
+        stopAutoscroll()
+        collectionView.isScrollEnabled = true
         fillSource = nil
-        fillTargets = []
+        fillRequest = nil
         fillPreviewView.isHidden = true
+        rangeAnchor = nil
+        lastDragSelection = nil
+        minimumRows = 0
+        minimumCols = 0
+        clampContentOffset()
+    }
+
+    // MARK: - Autoscroll
+
+    private func startAutoscroll() {
+        guard autoscrollLink == nil else { return }
+        let link = CADisplayLink(target: self, selector: #selector(autoscrollTick(_:)))
+        link.add(to: .main, forMode: .common)
+        autoscrollLink = link
+    }
+
+    private func stopAutoscroll() {
+        autoscrollLink?.invalidate()
+        autoscrollLink = nil
+    }
+
+    /// Scrolls while the finger rests near an edge during a drag, faster the closer it gets, then re-hit-tests the drag.
+    @objc private func autoscrollTick(_ link: CADisplayLink) {
+        guard isDragging else {
+            stopAutoscroll()
+            return
+        }
+        let bounds = collectionView.bounds
+        let point = dragViewportPoint
+        let edge: CGFloat = 44
+        let minX = layout.railWidth
+        let minY = layout.headerHeight
+        let maxX = bounds.width
+        let maxY = bounds.height - collectionView.contentInset.bottom
+
+        func speed(_ depth: CGFloat) -> CGFloat {
+            let t = min(max(depth / edge, 0), 1.6)
+            return t * t * 16
+        }
+
+        var dx: CGFloat = 0
+        var dy: CGFloat = 0
+        if point.x < minX + edge {
+            dx = -speed(minX + edge - point.x)
+        } else if point.x > maxX - edge {
+            dx = speed(point.x - (maxX - edge))
+        }
+        if point.y < minY + edge {
+            dy = -speed(minY + edge - point.y)
+        } else if point.y > maxY - edge {
+            dy = speed(point.y - (maxY - edge))
+        }
+        guard dx != 0 || dy != 0 else { return }
+
+        let frames = CGFloat(max(0.5, (link.targetTimestamp - link.timestamp) * 60))
+        let content = layout.collectionViewContentSize
+        let maxOffsetX = max(0, content.width - bounds.width)
+        let maxOffsetY = max(0, content.height + collectionView.contentInset.bottom - bounds.height)
+        let current = collectionView.contentOffset
+        let next = CGPoint(
+            x: min(max(0, current.x + dx * frames), maxOffsetX),
+            y: min(max(0, current.y + dy * frames), maxOffsetY)
+        )
+        guard next != current else { return }
+        collectionView.contentOffset = next
+        layoutOverlays()
+        if fillSource != nil {
+            updateFillTargets()
+        } else {
+            updateRangeDrag()
+        }
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
@@ -548,7 +778,7 @@ final class GridController: NSObject, UICollectionViewDataSource, UICollectionVi
     private func configure(_ cell: GridCell, _ key: CellKey) {
         let style = snapshot.styles[key] ?? CellStyle()
         let zoom = layout.zoomScale
-        if key == snapshot.selection, let editing = snapshot.editingText {
+        if key == snapshot.selection?.active, let editing = snapshot.editingText {
             cell.configure(key: key, text: editing, style: style, trailing: false, caretColor: .sheetsAccent, zoomScale: zoom)
         } else if let peer = snapshot.peers.first(where: { $0.cell == key && $0.typing != nil }), let typing = peer.typing {
             cell.configure(key: key, text: typing, style: style, trailing: false, caretColor: UIColor(PeoplePalette.color(for: peer.id)), zoomScale: zoom)
@@ -567,14 +797,33 @@ final class GridController: NSObject, UICollectionViewDataSource, UICollectionVi
 
     private func configure(_ view: GutterView, kind: String, indexPath: IndexPath) {
         let zoom = layout.zoomScale
+        let selection = snapshot.selection
         view.layer.zPosition = kind == GridLayout.cornerKind ? 21 : 20
         switch kind {
         case GridLayout.columnHeaderKind:
-            view.configure(text: CellKey.columnName(indexPath.item), isSelected: snapshot.selection?.col == indexPath.item, zoomScale: zoom)
+            let col = indexPath.item
+            let state: GutterState
+            if let selection, selection.rows == nil, selection.containsColumn(col) {
+                state = .selected
+            } else if let selection, selection.containsColumn(col) {
+                state = .highlighted
+            } else {
+                state = .normal
+            }
+            view.configure(text: CellKey.columnName(col), state: state, zoomScale: zoom)
         case GridLayout.rowHeaderKind:
-            view.configure(text: "\(indexPath.section + 1)", isSelected: snapshot.selection?.row == indexPath.section, zoomScale: zoom)
+            let row = indexPath.section
+            let state: GutterState
+            if let selection, selection.cols == nil, selection.containsRow(row) {
+                state = .selected
+            } else if let selection, selection.containsRow(row) {
+                state = .highlighted
+            } else {
+                state = .normal
+            }
+            view.configure(text: "\(row + 1)", state: state, zoomScale: zoom)
         default:
-            view.configure(text: "", isSelected: false, zoomScale: zoom)
+            view.configure(text: "", state: selection?.isAll == true ? .selected : .normal, zoomScale: zoom)
         }
     }
 
@@ -586,7 +835,7 @@ final class GridController: NSObject, UICollectionViewDataSource, UICollectionVi
     }
 
     private func refreshVisibleGutters() {
-        for kind in [GridLayout.columnHeaderKind, GridLayout.rowHeaderKind] {
+        for kind in [GridLayout.columnHeaderKind, GridLayout.rowHeaderKind, GridLayout.cornerKind] {
             for indexPath in collectionView.indexPathsForVisibleSupplementaryElements(ofKind: kind) {
                 guard let view = collectionView.supplementaryView(forElementKind: kind, at: indexPath) as? GutterView else { continue }
                 configure(view, kind: kind, indexPath: indexPath)
@@ -594,12 +843,32 @@ final class GridController: NSObject, UICollectionViewDataSource, UICollectionVi
         }
     }
 
+    /// The selection's block in grid coordinates, with whole rows or columns running to the grid's edge.
+    private func selectionBlock(_ selection: GridSelection) -> (rows: ClosedRange<Int>, cols: ClosedRange<Int>) {
+        (
+            selection.rows ?? 0...max(0, layout.rows - 1),
+            selection.cols ?? 0...max(0, layout.cols - 1)
+        )
+    }
+
     private func layoutOverlays() {
-        if let selection = snapshot.selection {
+        if let selection = snapshot.selection, layout.rows > 0, layout.cols > 0 {
+            let block = selectionBlock(selection)
             selectionView.isHidden = false
-            selectionView.frame = layout.outlineFrame(selection)
+            selectionView.showsFillHandle = snapshot.canEdit && selection.isRange
+            selectionView.frame = layout.outlineFrame(rows: block.rows, cols: block.cols)
+            if selection.isSingleCell {
+                rangeTintView.isHidden = true
+            } else {
+                rangeTintView.isHidden = false
+                rangeTintView.configure(
+                    frame: layout.cellFrame(rows: block.rows, cols: block.cols),
+                    hole: layout.cellFrame(selection.active)
+                )
+            }
         } else {
             selectionView.isHidden = true
+            rangeTintView.isHidden = true
         }
 
         var seen = Set<String>()
@@ -621,10 +890,11 @@ final class GridController: NSObject, UICollectionViewDataSource, UICollectionVi
         }
     }
 
-    private func reveal(_ key: CellKey, animated: Bool) {
+    /// Scrolls the active cell into view; whole rows only scroll vertically and whole columns only horizontally.
+    private func reveal(_ selection: GridSelection, animated: Bool) {
         let bounds = collectionView.bounds
         guard bounds.width > 0, bounds.height > 0 else { return }
-        let frame = layout.baseCellFrame(key)
+        let frame = layout.baseCellFrame(selection.active)
         let visible = CGRect(
             x: bounds.minX + layout.railWidth,
             y: bounds.minY + layout.headerHeight,
@@ -632,15 +902,19 @@ final class GridController: NSObject, UICollectionViewDataSource, UICollectionVi
             height: bounds.height - layout.headerHeight - collectionView.contentInset.bottom
         )
         var offset = collectionView.contentOffset
-        if frame.minX < visible.minX {
-            offset.x -= visible.minX - frame.minX
-        } else if frame.maxX > visible.maxX {
-            offset.x += frame.maxX - visible.maxX
+        if selection.cols != nil {
+            if frame.minX < visible.minX {
+                offset.x -= visible.minX - frame.minX
+            } else if frame.maxX > visible.maxX {
+                offset.x += frame.maxX - visible.maxX
+            }
         }
-        if frame.minY < visible.minY {
-            offset.y -= visible.minY - frame.minY
-        } else if frame.maxY > visible.maxY {
-            offset.y += frame.maxY - visible.maxY
+        if selection.rows != nil {
+            if frame.minY < visible.minY {
+                offset.y -= visible.minY - frame.minY
+            } else if frame.maxY > visible.maxY {
+                offset.y += frame.maxY - visible.maxY
+            }
         }
         let content = layout.collectionViewContentSize
         offset.x = min(max(0, offset.x), max(0, content.width - bounds.width))

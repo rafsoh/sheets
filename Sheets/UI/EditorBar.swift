@@ -5,6 +5,7 @@ struct EditorBar: View {
     @Binding var text: String
     @Binding var isFocused: Bool
     let keyboardType: UIKeyboardType
+    var isEnabled = true
     let onReturn: () -> Void
 
     var body: some View {
@@ -14,18 +15,20 @@ struct EditorBar: View {
                 .monospacedDigit()
                 .foregroundStyle(Color.accentBlue)
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .minimumScaleFactor(0.7)
                 .padding(.horizontal, 8)
-                .frame(width: 52, height: 40)
+                .frame(minWidth: 52, maxWidth: 120, minHeight: 40, maxHeight: 40)
+                .fixedSize(horizontal: true, vertical: false)
                 .background(Color.accentSoft, in: .capsule)
 
             FocusableTextField(
                 text: $text,
                 isFocused: $isFocused,
                 font: .allo(17),
-                placeholder: "Type a value",
+                placeholder: isEnabled ? "Type a value" : "View only",
                 keyboardType: keyboardType,
                 returnKey: .next,
+                isEnabled: isEnabled,
                 onReturn: onReturn
             )
             .frame(height: 40)
