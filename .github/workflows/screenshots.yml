@@ -1,0 +1,109 @@
+name: Screenshots
+
+# Builds Sheets on the xcode-27 runner, captures the sample screens, and
+# composes the App Store images. workflow_dispatch is the usual way to run it.
+# pull_request runs it when the generator or the screenshot sample data changes,
+# so a pull request can produce the PNGs before they are committed.
+# Fork pull requests are skipped. This job has no secrets.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/screenshots.yml'
+      - 'scripts/appstore-screenshots/**'
+      - 'Sheets/UI/ScreenshotMode.swift'
+      - 'Sheets/UI/SheetView.swift'
+      - 'Sheets/Sync/SheetStore.swift'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: screenshots-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  capture:
+    name: Capture and compose
+    if: github.repository == 'rafsoh/sheets' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: xcode-27
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Select newest Xcode
+        timeout-minutes: 5
+        run: scripts/select_xcode.sh
+
+      - name: Cache XcodeGen
+        uses: actions/cache@v4
+        timeout-minutes: 5
+        with:
+          path: ${{ runner.tool_cache }}/sheets-xcodegen
+          key: xcodegen-2.49.0-${{ runner.os }}
+
+      - name: Install XcodeGen
+        timeout-minutes: 10
+        env:
+          XCODEGEN_PREFIX: ${{ runner.tool_cache }}/sheets-xcodegen/2.49.0
+        run: scripts/install_xcodegen.sh
+
+      - name: Generate the Xcode project
+        timeout-minutes: 5
+        run: xcodegen generate
+
+      - name: Capture simulator screens
+        timeout-minutes: 30
+        run: scripts/appstore-screenshots/capture.sh en-US
+
+      - name: Compose App Store screenshots
+        timeout-minutes: 10
+        run: scripts/appstore-screenshots/generate.sh en-US
+
+      - name: Check the screenshot size
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          count=0
+          for image in fastlane/screenshots/en-US/*.png; do
+            width=$(sips -g pixelWidth "$image" | awk '/pixelWidth/ {print $2}')
+            height=$(sips -g pixelHeight "$image" | awk '/pixelHeight/ {print $2}')
+            echo "$image ${width}x${height}"
+            if [ "$width" != 1320 ] || [ "$height" != 2868 ]; then
+              echo "::error::${image} is ${width}x${height}, expected 1320x2868"
+              exit 1
+            fi
+            count=$((count + 1))
+          done
+          if [ "$count" -ne 6 ]; then
+            echo "::error::Expected 6 screenshots, found ${count}."
+            exit 1
+          fi
+
+      - name: Upload failure logs
+        if: failure()
+        timeout-minutes: 10
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshot-failure
+          retention-days: 14
+          if-no-files-found: ignore
+          path: |
+            scripts/appstore-screenshots/out/build.log
+            scripts/appstore-screenshots/out/raw/
+
+      - name: Upload screenshots
+        timeout-minutes: 10
+        uses: actions/upload-artifact@v4
+        with:
+          name: appstore-screenshots
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            fastlane/screenshots/
+            scripts/appstore-screenshots/out/raw/
