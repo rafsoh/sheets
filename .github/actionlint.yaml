@@ -1,0 +1,5 @@
+# xcode-27 is the GitHub-hosted image Dime uses. It is not in actionlint's
+# built-in runner list.
+self-hosted-runner:
+  labels:
+    - xcode-27

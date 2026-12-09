@@ -1,0 +1,147 @@
+name: TestFlight
+
+# Archives Sheets and uploads it to TestFlight after a merge to main.
+# pull_request is not a trigger. This is a public repository, and a pull request
+# from a fork must not receive the App Store Connect secrets.
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - '.github/ISSUE_TEMPLATE/**'
+      - 'LICENSE'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One upload at a time. An upload that has started is left to finish.
+# cancel-in-progress would kill xcodebuild mid-upload.
+concurrency:
+  group: testflight-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Check secrets and scripts
+    if: github.repository == 'rafsoh/sheets'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Check the TestFlight helpers
+        timeout-minutes: 5
+        run: python3 scripts/testflight_ci.py self-test
+
+      - name: Check App Store Connect secrets
+        timeout-minutes: 2
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: scripts/check_asc_secrets.sh
+
+  upload:
+    name: Archive and upload to TestFlight
+    needs: prepare
+    if: needs.prepare.result == 'success' && github.repository == 'rafsoh/sheets'
+    # Same image as Dime. Sheets calls iOS 27.1 APIs, which Xcode 26 compiles out.
+    runs-on: xcode-27
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Select newest Xcode
+        timeout-minutes: 5
+        run: scripts/select_xcode.sh
+
+      # Sheets has no Swift packages, so there is no .spm cache. The XcodeGen
+      # binary is cached instead. Derived data is not cached.
+      - name: Cache XcodeGen
+        uses: actions/cache@v4
+        timeout-minutes: 5
+        with:
+          path: ${{ runner.tool_cache }}/sheets-xcodegen
+          key: xcodegen-2.49.0-${{ runner.os }}
+
+      - name: Install XcodeGen
+        timeout-minutes: 10
+        env:
+          XCODEGEN_PREFIX: ${{ runner.tool_cache }}/sheets-xcodegen/2.49.0
+        run: scripts/install_xcodegen.sh
+
+      - name: Generate the Xcode project
+        timeout-minutes: 5
+        run: xcodegen generate
+
+      - name: Check export compliance
+        timeout-minutes: 2
+        run: python3 scripts/testflight_ci.py check-encryption --plist Sheets/Info.plist --project-yml project.yml
+
+      - name: Build and run tests
+        timeout-minutes: 25
+        run: scripts/ci_build.sh
+
+      - name: Install the development certificate
+        timeout-minutes: 5
+        env:
+          DEV_CERT_P12_BASE64: ${{ secrets.DEV_CERT_P12_BASE64 }}
+          DEV_CERT_PASSWORD: ${{ secrets.DEV_CERT_PASSWORD }}
+        run: scripts/signing_keychain.sh install
+
+      - name: Install the App Store Connect API key
+        timeout-minutes: 2
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          path=$(python3 scripts/testflight_ci.py materialize-key --directory "$RUNNER_TEMP")
+          echo "ASC_KEY_PATH=${path}" >> "$GITHUB_ENV"
+          echo "API key file is ready."
+
+      - name: Archive and upload
+        timeout-minutes: 40
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          DEV_CERT_P12_BASE64: ${{ secrets.DEV_CERT_P12_BASE64 }}
+          DEV_CERT_PASSWORD: ${{ secrets.DEV_CERT_PASSWORD }}
+        run: scripts/ci_testflight.sh
+
+      - name: Record the uploaded build number
+        if: success()
+        timeout-minutes: 2
+        run: scripts/record_testflight_build.sh
+
+      - name: Delete the API key and temporary keychain
+        if: always()
+        timeout-minutes: 3
+        continue-on-error: true
+        run: scripts/signing_keychain.sh cleanup
+
+      - name: Upload logs and IPA
+        if: failure()
+        timeout-minutes: 10
+        uses: actions/upload-artifact@v4
+        with:
+          name: testflight-logs
+          retention-days: 14
+          if-no-files-found: ignore
+          path: |
+            build/logs/
+            build/export/
+            build/TestResults.xcresult
