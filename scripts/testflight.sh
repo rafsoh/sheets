@@ -6,6 +6,11 @@
 #
 # Reads ASC_KEY_ID and ASC_ISSUER_ID from ~/.appstoreconnect/testflight.env
 # and uses ~/.appstoreconnect/private_keys/AuthKey_<ASC_KEY_ID>.p8.
+#
+# --bump asks App Store Connect for the newest build of this marketing version
+# and writes the next number into project.yml and the Xcode project. Without
+# --bump, the committed build is uploaded only when it is already higher than
+# TestFlight. CI uses the same rule and does not commit the number.
 set -euo pipefail
 
 BUMP=0
@@ -14,7 +19,7 @@ for arg in "$@"; do
   case "$arg" in
     --bump) BUMP=1 ;;
     --dry-run) DRY_RUN=1 ;;
-    -h|--help) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $arg" >&2; exit 2 ;;
   esac
 done
@@ -23,8 +28,6 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PBXPROJ="$ROOT/Sheets.xcodeproj/project.pbxproj"
 PROJECT_YML="$ROOT/project.yml"
 CONFIG_FILE="$HOME/.appstoreconnect/testflight.env"
-TEAM_ID="5UNNTHMF44"
-BUNDLE_ID="com.rafaelsoh.sheets"
 if [ -z "${DEVELOPER_DIR:-}" ]; then
   if [ -d /Applications/Xcode-27.1.app/Contents/Developer ] && DEVELOPER_DIR=/Applications/Xcode-27.1.app/Contents/Developer xcodebuild -license check >/dev/null 2>&1; then
     export DEVELOPER_DIR=/Applications/Xcode-27.1.app/Contents/Developer
@@ -36,6 +39,9 @@ fi
 step() { printf '\n==> %s\n' "$*"; }
 die() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 
+command -v python3 >/dev/null 2>&1 || die "python3 is required to choose a TestFlight build number"
+# shellcheck source=scripts/eval_assignments.sh
+source "$ROOT/scripts/eval_assignments.sh"
 [ -f "$CONFIG_FILE" ] || die "Missing $CONFIG_FILE"
 set -a
 # shellcheck source=/dev/null
@@ -46,20 +52,30 @@ set +a
 KEY_PATH="$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8"
 [ -f "$KEY_PATH" ] || die "Missing API key at $KEY_PATH"
 
-VERSION="$(grep -oE 'MARKETING_VERSION = [^;]+;' "$PBXPROJ" | head -1 | sed -E 's/MARKETING_VERSION = (.*);/\1/')"
-BUILD="$(grep -oE 'CURRENT_PROJECT_VERSION = [^;]+;' "$PBXPROJ" | head -1 | sed -E 's/CURRENT_PROJECT_VERSION = (.*);/\1/')"
+read_out=$(python3 "$ROOT/scripts/testflight_ci.py" read-project --pbxproj "$PBXPROJ") || exit 1
+eval_assignments "$read_out"
+VERSION="$MARKETING_VERSION"
+BUILD="$BUILD_NUMBER"
 
 if [ "$BUMP" = 1 ]; then
-  NEXT_BUILD=$((BUILD + 1))
-  if [ "$DRY_RUN" = 1 ]; then
-    echo "Dry run: would bump build $VERSION ($BUILD) -> $VERSION ($NEXT_BUILD)"
-    BUILD="$NEXT_BUILD"
-  else
-    step "Bumping build number to $VERSION ($NEXT_BUILD)"
-    sed -i '' -e "s/CURRENT_PROJECT_VERSION = $BUILD;/CURRENT_PROJECT_VERSION = $NEXT_BUILD;/g" "$PBXPROJ"
-    sed -i '' -e "s/CURRENT_PROJECT_VERSION: \"$BUILD\"/CURRENT_PROJECT_VERSION: \"$NEXT_BUILD\"/" "$PROJECT_YML"
-    BUILD="$NEXT_BUILD"
+  step "Choosing the next build from App Store Connect"
+  if ! plan=$(python3 "$ROOT/scripts/testflight_ci.py" next-local-build --version "$VERSION" --committed "$BUILD" --key "$KEY_PATH"); then
+    exit 1
   fi
+  eval_assignments "$plan"
+  if [ "$DRY_RUN" = 1 ]; then
+    echo "Dry run: would bump build $VERSION ($BUILD) -> $VERSION ($NEXT_BUILD). TestFlight's newest build for $VERSION is $LATEST_UPLOADED."
+    exit 0
+  fi
+  step "Bumping build number to $VERSION ($NEXT_BUILD)"
+  sed -i '' -e "s/CURRENT_PROJECT_VERSION = $BUILD;/CURRENT_PROJECT_VERSION = $NEXT_BUILD;/g" "$PBXPROJ"
+  sed -i '' -e "s/CURRENT_PROJECT_VERSION: \"$BUILD\"/CURRENT_PROJECT_VERSION: \"$NEXT_BUILD\"/" "$PROJECT_YML"
+  BUILD="$NEXT_BUILD"
+else
+  if ! plan=$(python3 "$ROOT/scripts/testflight_ci.py" check-local-build --version "$VERSION" --committed "$BUILD" --key "$KEY_PATH"); then
+    exit 1
+  fi
+  eval_assignments "$plan"
 fi
 
 ARCHIVE="$ROOT/build/Sheets-$VERSION-$BUILD.xcarchive"
@@ -69,12 +85,14 @@ ARCHIVE_LOG="$LOG_DIR/archive-$VERSION-$BUILD.log"
 UPLOAD_LOG="$LOG_DIR/upload-$VERSION-$BUILD.log"
 
 if [ "$DRY_RUN" = 1 ]; then
-  echo "Dry run: would archive & upload Sheets $VERSION ($BUILD) [$BUNDLE_ID] via $DEVELOPER_DIR"
+  echo "Dry run: would archive & upload Sheets $VERSION ($BUILD) [com.rafaelsoh.sheets] via $DEVELOPER_DIR. TestFlight's newest build for $VERSION is ${LATEST_UPLOADED:-unknown}."
   exit 0
 fi
 
 mkdir -p "$LOG_DIR"
 rm -rf "$ARCHIVE" "$EXPORT_DIR"
+EXPORT_OPTIONS="$(mktemp -t ExportOptions).plist"
+python3 "$ROOT/scripts/testflight_ci.py" export-plist --output "$EXPORT_OPTIONS"
 
 step "Archiving Sheets $VERSION ($BUILD) (log: $ARCHIVE_LOG)"
 xcodebuild archive \
@@ -87,30 +105,12 @@ xcodebuild archive \
   -authenticationKeyPath "$KEY_PATH" \
   -authenticationKeyID "$ASC_KEY_ID" \
   -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+  DEVELOPMENT_TEAM=5UNNTHMF44 \
+  CODE_SIGN_STYLE=Automatic \
+  CURRENT_PROJECT_VERSION="$BUILD" \
+  MARKETING_VERSION="$VERSION" \
   > "$ARCHIVE_LOG" 2>&1 \
   || { grep -E "error:" "$ARCHIVE_LOG" | head -20 || tail -25 "$ARCHIVE_LOG"; die "Archive failed"; }
-
-EXPORT_OPTIONS="$(mktemp -t ExportOptions).plist"
-cat > "$EXPORT_OPTIONS" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>method</key>
-    <string>app-store-connect</string>
-    <key>destination</key>
-    <string>upload</string>
-    <key>teamID</key>
-    <string>$TEAM_ID</string>
-    <key>signingStyle</key>
-    <string>automatic</string>
-    <key>manageAppVersionAndBuildNumber</key>
-    <false/>
-    <key>uploadSymbols</key>
-    <true/>
-</dict>
-</plist>
-PLIST
 
 step "Uploading Sheets $VERSION ($BUILD) to App Store Connect (log: $UPLOAD_LOG)"
 status=0
