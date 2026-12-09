@@ -85,8 +85,8 @@ enum ScreenshotLibrary {
             line(2, "Alfama inn", "420", "Stay", format: .currency),
             line(3, "Market hall", "86", "Food", format: .currency),
             line(4, "Tram 28", "12", "Transit", format: .currency),
-            line(5, "Tile museum", "15", "Tickets", format: .currency, strike: true),
-            line(6, "Pasteis", "9", "Treat", format: .currency, italic: true),
+            line(5, "Tile museum", "15", "Tickets", strike: true, format: .currency),
+            line(6, "Pasteis", "9", "Treat", italic: true, format: .currency),
             line(7, "River cruise", "35", "Tickets", format: .currency),
             line(8, "Total", "1202", bold: true, format: .currency),
         ])
