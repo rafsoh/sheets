@@ -15,3 +15,4 @@ Sheets.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/
 *.mobileprovision
 .env
 .env.*
+scripts/appstore-screenshots/out/
