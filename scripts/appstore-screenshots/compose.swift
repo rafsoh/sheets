@@ -2,8 +2,9 @@
 // The phone frame, caption tile, and type are the single-phone tiles from Dime's
 // scripts/appstore-screenshots/compose.swift. Sheets skips the two-phone hero and the Duo cover.
 //
-// Usage: compose <locale> <raw dir with iphone/> <output dir> <captions.json>
-// The canvas is Dime's 1290x2796. Each screenshot is then exported at 1320x2868 (6.9-inch iPhone).
+// Usage: compose <locale> <raw dir with iphone/ and ipad/> <output dir> <captions.json>
+// iPhone tiles use Dime's 1290x2796 canvas, exported at 1320x2868.
+// iPad tiles use the same caption and symbol tile on a 2064x2752 canvas, with a thin iPad bezel.
 
 import AppKit
 import CoreGraphics
@@ -109,16 +110,16 @@ func save(_ image: CGImage, _ name: String) {
     print("wrote", path)
 }
 
-func exportIPhone(_ image: CGImage, _ name: String) {
-    let scale = max(exportSize.width / CGFloat(image.width), exportSize.height / CGFloat(image.height))
+func export(_ image: CGImage, _ name: String, _ size: CGSize) {
+    let scale = max(size.width / CGFloat(image.width), size.height / CGFloat(image.height))
     let w = CGFloat(image.width) * scale
     let h = CGFloat(image.height) * scale
-    let scaled = drawImage(width: Int(exportSize.width), height: Int(exportSize.height), opaque: true) { ctx in
-        ctx.translateBy(x: 0, y: exportSize.height)
+    let scaled = drawImage(width: Int(size.width), height: Int(size.height), opaque: true) { ctx in
+        ctx.translateBy(x: 0, y: size.height)
         ctx.scaleBy(x: 1, y: -1)
-        ctx.draw(image, in: CGRect(x: (exportSize.width - w) / 2, y: (exportSize.height - h) / 2, width: w, height: h))
+        ctx.draw(image, in: CGRect(x: (size.width - w) / 2, y: (size.height - h) / 2, width: w, height: h))
     }
-    save(scaled, "\(name)-\(Int(exportSize.width))x\(Int(exportSize.height)).png")
+    save(scaled, "\(name)-\(Int(size.width))x\(Int(size.height)).png")
 }
 
 func bottomIsDark(_ image: CGImage) -> Bool {
@@ -236,6 +237,70 @@ func renderIPhoneTile(_ tile: Tile) -> CGImage {
     }
 }
 
+/// Same caption tile as the iPhone set. The bezel is a thin iPad edge: no Dynamic Island
+/// and no extra home indicator, because the capture already includes both.
+func renderIPadTile(_ tile: Tile) -> CGImage {
+    let shot = requireImage("\(rawDir)/ipad/\(tile.raw)")
+    let canvasW: CGFloat = 2064
+    let canvasH: CGFloat = 2752
+    return drawImage(width: Int(canvasW), height: Int(canvasH), opaque: true) { ctx in
+        ctx.setFillColor(NSColor.white.cgColor)
+        ctx.fill(CGRect(x: 0, y: 0, width: canvasW, height: canvasH))
+        drawTileHeader(ctx, tile, width: canvasW, tileTop: 96, capTop: 300)
+
+        let bezel: CGFloat = 20
+        let top: CGFloat = 500
+        let bottomMargin: CGFloat = 56
+        let maxBodyW = canvasW - 160
+        let maxBodyH = canvasH - top - bottomMargin
+        let aspect = CGFloat(shot.width) / CGFloat(shot.height)
+        var screenH = maxBodyH - bezel * 2
+        var screenW = screenH * aspect
+        if screenW + bezel * 2 > maxBodyW {
+            screenW = maxBodyW - bezel * 2
+            screenH = screenW / aspect
+        }
+        let body = CGRect(
+            x: (canvasW - screenW) / 2 - bezel,
+            y: top,
+            width: screenW + bezel * 2,
+            height: screenH + bezel * 2
+        )
+        let screen = body.insetBy(dx: bezel, dy: bezel)
+        let bodyRadius: CGFloat = 52
+
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: 0, height: 22), blur: 36, color: NSColor(white: 0, alpha: 0.16).cgColor)
+        ctx.addPath(continuousRect(body, radius: bodyRadius))
+        ctx.setFillColor(NSColor.black.cgColor)
+        ctx.fillPath()
+        ctx.restoreGState()
+
+        fillGradient(
+            ctx,
+            path: continuousRect(body, radius: bodyRadius),
+            colors: [hex("#6E6E73"), hex("#1C1C1E"), hex("#3A3A3C")],
+            locations: [0, 0.5, 1],
+            from: CGPoint(x: body.minX, y: body.minY),
+            to: CGPoint(x: body.maxX, y: body.minY)
+        )
+        ctx.addPath(continuousRect(body.insetBy(dx: 3, dy: 3), radius: bodyRadius - 3))
+        ctx.setFillColor(hex("#0B0B0C").cgColor)
+        ctx.fillPath()
+
+        ctx.saveGState()
+        ctx.addPath(continuousRect(screen, radius: max(bodyRadius - bezel, 28)))
+        ctx.clip()
+        NSImage(cgImage: shot, size: NSSize(width: shot.width, height: shot.height)).draw(in: screen, from: .zero, operation: .copy, fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high.rawValue])
+        ctx.restoreGState()
+
+        ctx.addPath(continuousRect(body, radius: bodyRadius))
+        ctx.setStrokeColor(NSColor(white: 1, alpha: 0.22).cgColor)
+        ctx.setLineWidth(1.5)
+        ctx.strokePath()
+    }
+}
+
 try FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
 
 for caption in captions {
@@ -246,5 +311,6 @@ for caption in captions {
         symbolColor: hex(caption.symbol),
         tileColor: hex(caption.tile)
     )
-    exportIPhone(renderIPhoneTile(tile), caption.output)
+    export(renderIPhoneTile(tile), caption.output, exportSize)
+    export(renderIPadTile(tile), "ipad-\(caption.output)", CGSize(width: 2064, height: 2752))
 }

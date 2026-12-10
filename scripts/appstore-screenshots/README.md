@@ -2,7 +2,7 @@
 
 Same caption-and-device treatment as [Dime](https://github.com/rafsoh/dimeApp/tree/main/scripts/appstore-screenshots): a white canvas, a small colored SF Symbol tile, a medium-weight caption, and the app inside a titanium phone frame. Sheets uses six screens instead of Dime's hero pair and cover-screen set.
 
-`capture.sh` builds a Debug simulator app and writes raw screens to `out/raw/<locale>/iphone/`. The app is launched with `-screenshot <screen>`, which fills in sample sheets and does not start CloudKit. `generate.sh` only composes those captures, so captions and framing can be redone without launching the simulator again.
+`capture.sh` builds a Debug simulator app and writes raw screens to `out/raw/<locale>/iphone/` and `out/raw/<locale>/ipad/`. The iPad is an iPad Pro 13-inch on iOS 27.2, rotated to portrait. The app is launched with `-screenshot <screen>`, which fills in sample sheets and does not start CloudKit. `generate.sh` only composes those captures, so captions and framing can be redone without launching the simulator again.
 
 From the repo root, on a Mac with Xcode:
 
@@ -20,7 +20,7 @@ scripts/appstore-screenshots/generate.sh en-US
 
 `capture.sh` also takes `--skip-build` once `out/derived` already holds a Debug build.
 
-`generate.sh` reads `out/raw/<locale>/iphone/` and writes `fastlane/screenshots/<locale>/`. Each file is 1320×2868, the 6.9-inch iPhone size. The composition canvas matches Dime's (1290×2796) and is scaled to that size.
+`generate.sh` reads both raw directories and writes `fastlane/screenshots/<locale>/`. iPhone files are 1320×2868. The composition canvas matches Dime's (1290×2796) and is scaled to that size. iPad files are named `ipad-<screen>-2064x2752.png`. They use the same caption and symbol tile, on a 2064×2752 canvas, inside a thin iPad bezel.
 
 Screens, from `captions.json`:
 

@@ -27,7 +27,7 @@ jobs:
     name: Capture and compose
     if: github.repository == 'rafsoh/sheets' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: xcode-27
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - uses: actions/checkout@v4
@@ -58,7 +58,7 @@ jobs:
         run: xcodegen generate
 
       - name: Capture simulator screens
-        timeout-minutes: 30
+        timeout-minutes: 40
         run: scripts/appstore-screenshots/capture.sh en-US
 
       - name: Compose App Store screenshots
@@ -69,19 +69,29 @@ jobs:
         timeout-minutes: 2
         run: |
           set -euo pipefail
-          count=0
+          iphone=0
+          ipad=0
           for image in fastlane/screenshots/en-US/*.png; do
             width=$(sips -g pixelWidth "$image" | awk '/pixelWidth/ {print $2}')
             height=$(sips -g pixelHeight "$image" | awk '/pixelHeight/ {print $2}')
             echo "$image ${width}x${height}"
-            if [ "$width" != 1320 ] || [ "$height" != 2868 ]; then
-              echo "::error::${image} is ${width}x${height}, expected 1320x2868"
-              exit 1
+            base=$(basename "$image")
+            if [[ "$base" == ipad-* ]]; then
+              if [ "$width" != 2064 ] || [ "$height" != 2752 ]; then
+                echo "::error::${image} is ${width}x${height}, expected 2064x2752"
+                exit 1
+              fi
+              ipad=$((ipad + 1))
+            else
+              if [ "$width" != 1320 ] || [ "$height" != 2868 ]; then
+                echo "::error::${image} is ${width}x${height}, expected 1320x2868"
+                exit 1
+              fi
+              iphone=$((iphone + 1))
             fi
-            count=$((count + 1))
           done
-          if [ "$count" -ne 6 ]; then
-            echo "::error::Expected 6 screenshots, found ${count}."
+          if [ "$iphone" -ne 6 ] || [ "$ipad" -ne 6 ]; then
+            echo "::error::Expected 6 iPhone and 6 iPad screenshots, found ${iphone} and ${ipad}."
             exit 1
           fi
 

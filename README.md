@@ -82,7 +82,7 @@ gh workflow run testflight.yml --ref main
 
 ## App Store screenshots
 
-`scripts/appstore-screenshots/` captures the simulator and composes the marketing images in the same caption, symbol tile, and phone-frame style as [Dime](https://github.com/rafsoh/dimeApp/tree/main/scripts/appstore-screenshots). The 6.9-inch PNGs (1320×2868) are in `fastlane/screenshots/en-US/`.
+`scripts/appstore-screenshots/` captures the simulator and composes the marketing images in the same caption and symbol-tile style as [Dime](https://github.com/rafsoh/dimeApp/tree/main/scripts/appstore-screenshots). iPhone PNGs (1320×2868) and iPad PNGs (`ipad-*-2064x2752.png`) are in `fastlane/screenshots/en-US/`.
 
 The Screenshots workflow runs that capture on the `xcode-27` runner. Start it from Actions → Screenshots, or with `gh workflow run screenshots.yml --ref main`, then commit the new PNGs. It also runs on a pull request that changes the generator or the sample-data screen.
 
