@@ -18,6 +18,14 @@ Requires Xcode with the iOS 26 SDK. The iPhone Duo layout is compiled only by Xc
 
 `scripts/testflight.sh` archives and uploads a build from the maintainer's Mac. `--bump` asks App Store Connect for the next build number. Credentials stay in `~/.appstoreconnect/`; none are stored in this repo. Pushes to `main` upload from GitHub Actions instead. See [TestFlight](#testflight).
 
+## AI
+
+On an empty sheet, "Describe a sheet" builds a starter table. By default this runs on the device with Apple Intelligence, so nothing leaves it.
+
+In Settings → AI, people can instead pick Anthropic, OpenAI or Gemini and paste their own API key. Requests go straight from the device to that provider (`Sheets/Sync/CloudSheetGenerator.swift`); there is no Sheets server. Keys are kept in the Keychain on that device only (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`), so they're not synced or backed up. Only the prompt is sent, never existing sheets. The first time someone picks a provider, the app asks them to confirm that prompts will go to it. Default models are in `Sheets/Sync/AIEngine.swift` and can be overridden per provider in Settings.
+
+Because no data reaches the developer, the App Store privacy label can stay at "Data Not Collected".
+
 ## Tip jar
 
 Settings has an optional tip jar. Tips are consumable in-app purchases that unlock nothing. Until the products exist in App Store Connect, the jar says tips aren't available and the rest of Settings works.

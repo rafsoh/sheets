@@ -19,11 +19,45 @@ struct SheetDraft: Sendable {
     }
 }
 
+extension SheetDraft {
+    /// Cleans a model's raw answer: trims values, drops blank rows, caps the size to fit a phone, and maps format names.
+    init(title: String, headers: [String], formats: [String], rows: [[String]]) {
+        let maxColumns = 5
+        let maxRows = 12
+        let cleanedHeaders = headers.prefix(maxColumns).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let cleanedRows = rows
+            .map { $0.prefix(maxColumns).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } }
+            .filter { row in row.contains { !$0.isEmpty } }
+            .prefix(maxRows)
+        let parsedFormats: [CellFormatKind?] = formats.prefix(maxColumns).map { raw in
+            switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "number": .number
+            case "currency": .currency
+            case "percent": .percent
+            case "date": .date
+            default: nil
+            }
+        }
+        self.init(
+            title: title.trimmingCharacters(in: .whitespacesAndNewlines),
+            headers: Array(cleanedHeaders),
+            rows: Array(cleanedRows),
+            columnFormats: parsedFormats
+        )
+    }
+}
+
 enum SheetGenerator {
     private static let log = Logger(subsystem: "com.rafaelsoh.sheets", category: "ai")
     private static let minimumGlow: TimeInterval = 0.9
 
+    /// Whether the prompt bar can be offered with the engine chosen in Settings.
     static var isAvailable: Bool {
+        let engine = AIEngine.current
+        return engine.isCloud ? APIKeyStore.hasKey(for: engine) : isOnDeviceAvailable
+    }
+
+    static var isOnDeviceAvailable: Bool {
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
             return SystemLanguageModel.default.isAvailable
@@ -32,13 +66,48 @@ enum SheetGenerator {
         return false
     }
 
-    static func generate(from rawPrompt: String) async -> SheetDraft? {
+    /// Returns nil when the prompt is too vague for a sheet or the on-device model fails quietly.
+    /// Throws a `CloudAIError` the person should see when a cloud provider fails.
+    static func generate(from rawPrompt: String) async throws -> SheetDraft? {
         let prompt = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty else { return nil }
 
         let started = Date()
         var result: SheetDraft?
+        var failure: Error?
+        let engine = AIEngine.current
 
+        if engine.isCloud {
+            do {
+                guard let apiKey = APIKeyStore.key(for: engine) else { throw CloudAIError.missingKey(engine) }
+                result = try await CloudSheetGenerator.generate(
+                    prompt: prompt,
+                    instructions: Self.instructions,
+                    engine: engine,
+                    apiKey: apiKey
+                )
+            } catch is CancellationError {
+                return nil
+            } catch {
+                log.info("Cloud sheet generation failed: \(error.localizedDescription, privacy: .public)")
+                failure = error
+            }
+        } else {
+            result = await generateOnDevice(prompt)
+        }
+
+        // Ensure the glowing border feels intentional rather than flickering on fast exits.
+        let remaining = minimumGlow - Date().timeIntervalSince(started)
+        if remaining > 0 {
+            try? await Task.sleep(for: .seconds(remaining))
+        }
+
+        if let failure { throw failure }
+        guard let draft = result, !draft.isEmpty else { return nil }
+        return draft
+    }
+
+    private static func generateOnDevice(_ prompt: String) async -> SheetDraft? {
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *), SystemLanguageModel.default.isAvailable {
             do {
@@ -47,24 +116,16 @@ enum SheetGenerator {
                     to: prompt,
                     generating: GeneratedSheet.self
                 )
-                result = response.content.asDraft()
+                return response.content.asDraft()
             } catch {
                 log.info("Sheet generation failed: \(error.localizedDescription, privacy: .public)")
             }
         }
         #endif
-
-        // Ensure the glowing border feels intentional rather than flickering on fast exits.
-        let remaining = minimumGlow - Date().timeIntervalSince(started)
-        if remaining > 0 {
-            try? await Task.sleep(for: .seconds(remaining))
-        }
-
-        guard let draft = result, !draft.isEmpty else { return nil }
-        return draft
+        return nil
     }
 
-    private static let instructions = """
+    static let instructions = """
     You create compact, clean spreadsheets for a minimal mobile app called Sheets.
     Given the user's request, produce a short 2–4 word title, 2–5 concise column headers, \
     an optional format per column (text, number, currency, percent, or date), and 3–12 short, \
@@ -101,25 +162,7 @@ private struct GeneratedSheet {
     var rows: [GeneratedRow]
 
     func asDraft() -> SheetDraft {
-        let cleanedHeaders = headers.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        let cleanedRows = rows
-            .map { $0.cells.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } }
-            .filter { row in row.contains { !$0.isEmpty } }
-        let parsedFormats: [CellFormatKind?] = formats.map { raw in
-            switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-            case "number": .number
-            case "currency": .currency
-            case "percent": .percent
-            case "date": .date
-            default: nil
-            }
-        }
-        return SheetDraft(
-            title: title.trimmingCharacters(in: .whitespacesAndNewlines),
-            headers: cleanedHeaders,
-            rows: cleanedRows,
-            columnFormats: parsedFormats
-        )
+        SheetDraft(title: title, headers: headers, formats: formats, rows: rows.map(\.cells))
     }
 }
 #endif
