@@ -1,0 +1,52 @@
+{
+  "en-US": [
+    {
+      "raw": "home.png",
+      "title": "All Your Sheets.",
+      "symbols": ["square.grid.2x2.fill"],
+      "symbol": "#1B96F5",
+      "tile": "#C1E2FC",
+      "output": "01-sheets"
+    },
+    {
+      "raw": "grid.png",
+      "title": "Format Every Cell.",
+      "symbols": ["tablecells.fill"],
+      "symbol": "#8B5CF6",
+      "tile": "#E1D6FD",
+      "output": "02-grid"
+    },
+    {
+      "raw": "together.png",
+      "title": "Edit Together.",
+      "symbols": ["person.2.fill"],
+      "symbol": "#00CC83",
+      "tile": "#B6F0DC",
+      "output": "03-together"
+    },
+    {
+      "raw": "prompt.png",
+      "title": "Just Describe It.",
+      "symbols": ["sparkles"],
+      "symbol": "#F84C6E",
+      "tile": "#FDC6D1",
+      "output": "04-prompt"
+    },
+    {
+      "raw": "share.png",
+      "title": "Made To Share.",
+      "symbols": ["square.and.arrow.up.fill"],
+      "symbol": "#F0760D",
+      "tile": "#FED9C5",
+      "output": "05-share"
+    },
+    {
+      "raw": "dark.png",
+      "title": "Gorgeous In Black.",
+      "symbols": ["circle.lefthalf.filled"],
+      "symbol": "#FE6E49",
+      "tile": "#FFD6CC",
+      "output": "06-dark"
+    }
+  ]
+}

@@ -80,6 +80,12 @@ Actions → TestFlight → Run workflow, with the branch set to `main`. Or:
 gh workflow run testflight.yml --ref main
 ```
 
+## App Store screenshots
+
+`scripts/appstore-screenshots/` captures the simulator and composes the marketing images in the same caption and symbol-tile style as [Dime](https://github.com/rafsoh/dimeApp/tree/main/scripts/appstore-screenshots). iPhone PNGs (1320×2868) and iPad PNGs (`ipad-*-2064x2752.png`) are in `fastlane/screenshots/en-US/`.
+
+The Screenshots workflow runs that capture on the `xcode-27` runner. Start it from Actions → Screenshots, or with `gh workflow run screenshots.yml --ref main`, then commit the new PNGs. It also runs on a pull request that changes the generator or the sample-data screen.
+
 ## License
 
 [GPL-3.0](LICENSE). The bundled Allo font is under the SIL Open Font License (see `Sheets/Resources/Fonts/Allo-OFL.txt`).
