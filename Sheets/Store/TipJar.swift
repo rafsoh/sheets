@@ -1,5 +1,6 @@
 import Observation
 import StoreKit
+import SwiftUI
 
 /// Optional tips through consumable in-app purchases. Tips unlock nothing; they only say thanks.
 @MainActor
