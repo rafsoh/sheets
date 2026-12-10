@@ -7,6 +7,10 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		E363058B8876CE4AC30FF439 /* AISettingsCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 877E77A5F4E3EAC3B1B80DEC /* AISettingsCard.swift */; };
+		A2D06D914AB1D5ADBBDF55F0 /* CloudSheetGenerator.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6B8C76420CAD3D8B68B4B06 /* CloudSheetGenerator.swift */; };
+		DFB67EF196320A687F1BDCB0 /* APIKeyStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9492EE151B74377628DA7EFE /* APIKeyStore.swift */; };
+		9EB7B8A2DF45058DD885580B /* AIEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E1CAFB2F9E190CF707C5C43 /* AIEngine.swift */; };
 		0A6B0BB847B5E6CA34538B2C /* GroupedCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3CBE4B573434D3B9F3CA7F7 /* GroupedCard.swift */; };
 		848AE09026C3E7ADBBA37CB1 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 936AC588B43BBB9E7AD579EC /* SettingsView.swift */; };
 		EDEA81C7CF5326BE15F5F38D /* TipJar.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB33B48D1BF9CF587997272A /* TipJar.swift */; };
@@ -42,6 +46,10 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		877E77A5F4E3EAC3B1B80DEC /* AISettingsCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AISettingsCard.swift; sourceTree = "<group>"; };
+		F6B8C76420CAD3D8B68B4B06 /* CloudSheetGenerator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudSheetGenerator.swift; sourceTree = "<group>"; };
+		9492EE151B74377628DA7EFE /* APIKeyStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIKeyStore.swift; sourceTree = "<group>"; };
+		1E1CAFB2F9E190CF707C5C43 /* AIEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIEngine.swift; sourceTree = "<group>"; };
 		A3CBE4B573434D3B9F3CA7F7 /* GroupedCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupedCard.swift; sourceTree = "<group>"; };
 		936AC588B43BBB9E7AD579EC /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		BB33B48D1BF9CF587997272A /* TipJar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TipJar.swift; sourceTree = "<group>"; };
@@ -113,6 +121,9 @@
 		17FB375CAD1D5C3AF2B191FD /* Sync */ = {
 			isa = PBXGroup;
 			children = (
+				F6B8C76420CAD3D8B68B4B06 /* CloudSheetGenerator.swift */,
+				9492EE151B74377628DA7EFE /* APIKeyStore.swift */,
+				1E1CAFB2F9E190CF707C5C43 /* AIEngine.swift */,
 				05DAE9A548D4550D9FFA9BAD /* SheetGenerator.swift */,
 				D05768003FD2668BC83EF86B /* SheetShareItem.swift */,
 				B8FE282114BF7FCB596ABAC4 /* SheetStore.swift */,
@@ -183,6 +194,7 @@
 		F8AC234C9F52DFD6771D56BA /* UI */ = {
 			isa = PBXGroup;
 			children = (
+				877E77A5F4E3EAC3B1B80DEC /* AISettingsCard.swift */,
 				12BE2D5918B896A914CA1574 /* ActionBar.swift */,
 				1BB357590F98960C3F099DFC /* Avatars.swift */,
 				043D43370D86E2627FE089A5 /* DisplayCorners.swift */,
@@ -279,6 +291,10 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				E363058B8876CE4AC30FF439 /* AISettingsCard.swift in Sources */,
+				A2D06D914AB1D5ADBBDF55F0 /* CloudSheetGenerator.swift in Sources */,
+				DFB67EF196320A687F1BDCB0 /* APIKeyStore.swift in Sources */,
+				9EB7B8A2DF45058DD885580B /* AIEngine.swift in Sources */,
 				AD65E1CC52552382A075B01B /* ActionBar.swift in Sources */,
 				438915028EFE2C07932930E2 /* Avatars.swift in Sources */,
 				D11A3AC84133E9EE79A62E72 /* CellAutoFill.swift in Sources */,

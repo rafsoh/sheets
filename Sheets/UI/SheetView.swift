@@ -19,6 +19,7 @@ struct SheetView: View {
     @State private var isGenerating = false
     @State private var isAIAvailable = SheetGenerator.isAvailable
     @State private var generateTask: Task<Void, Never>?
+    @State private var generationError: String?
     @State private var isDismissing = false
     @State private var cardFrame: CGRect = .zero
     @State private var fullHeight: CGFloat = 0
@@ -212,6 +213,14 @@ struct SheetView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.hidden)
         }
+        .alert(
+            "Couldn’t make the sheet",
+            isPresented: Binding(get: { generationError != nil }, set: { if !$0 { generationError = nil } })
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(generationError ?? "")
+        }
         .onAppear {
             isAIAvailable = SheetGenerator.isAvailable
             store.open(sheetID)
@@ -311,7 +320,16 @@ struct SheetView: View {
         isGenerating = true
         generateTask?.cancel()
         generateTask = Task {
-            let generated = await SheetGenerator.generate(from: submitted)
+            let generated: SheetDraft?
+            do {
+                generated = try await SheetGenerator.generate(from: submitted)
+            } catch {
+                guard !Task.isCancelled else { return }
+                isGenerating = false
+                generateTask = nil
+                generationError = error.localizedDescription
+                return
+            }
             guard !Task.isCancelled else { return }
             if let generated, store.sheets[sheetID]?.cells.isEmpty == true {
                 store.populateGeneratedSheet(sheetID, draft: generated)

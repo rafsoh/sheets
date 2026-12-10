@@ -61,6 +61,7 @@ struct SettingsView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         appearanceCard
+                        AISettingsCard()
                         TipJarCard()
                         aboutCard
                         version
