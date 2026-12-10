@@ -18,6 +18,20 @@ Requires Xcode with the iOS 26 SDK. The iPhone Duo layout is compiled only by Xc
 
 `scripts/testflight.sh` archives and uploads a build from the maintainer's Mac. `--bump` asks App Store Connect for the next build number. Credentials stay in `~/.appstoreconnect/`; none are stored in this repo. Pushes to `main` upload from GitHub Actions instead. See [TestFlight](#testflight).
 
+## Tip jar
+
+Settings has an optional tip jar. Tips are consumable in-app purchases that unlock nothing. Until the products exist in App Store Connect, the jar says tips aren't available and the rest of Settings works.
+
+To turn it on, in App Store Connect → Sheets → Monetization → In-App Purchases, create three **Consumable** products with these IDs (they're in `Sheets/Store/TipJar.swift`):
+
+| Product ID | Suggested name | Suggested price |
+| --- | --- | --- |
+| `com.rafaelsoh.sheets.tip.small` | Small tip | $0.99 |
+| `com.rafaelsoh.sheets.tip.medium` | Kind tip | $2.99 |
+| `com.rafaelsoh.sheets.tip.large` | Big tip | $4.99 |
+
+The name shown on each tile is the product's display name, and tiles are sorted by price. Each product needs a display name, a price, and a review screenshot (a screenshot of Settings works). The Paid Apps agreement must be active, and the first products are reviewed together with an app version: attach them to that version before you submit it. TestFlight builds use the sandbox, so tips there are free.
+
 ## TestFlight
 
 `.github/workflows/testflight.yml` runs on every push to `main` (a merged pull request) and when someone starts it by hand. It does not run on pull requests. The repository is public, so a fork's pull request must not receive these secrets. The job also checks `github.repository == 'rafsoh/sheets'` before it uses them. Changes that only touch Markdown, `docs/**`, or `LICENSE` do not upload a build.

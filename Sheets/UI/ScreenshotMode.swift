@@ -1,10 +1,11 @@
 import CloudKit
 import Foundation
 
-/// Launch with `-screenshot home|grid|together|prompt|share|dark` to show sample data
+/// Launch with `-screenshot home|grid|together|prompt|share|dark|settings|settings-thanks` to show sample data
 /// instead of CloudKit. `scripts/appstore-screenshots/capture.sh` uses these screens.
 enum ScreenshotScreen: String {
-    case home, grid, together, prompt, share, dark
+    case home, grid, together, prompt, share, dark, settings
+    case settingsThanks = "settings-thanks"
 }
 
 enum ScreenshotMode {
@@ -23,6 +24,11 @@ enum ScreenshotMode {
 
     static var showsShare: Bool { screen == .share }
 
+    /// Opens Settings over the home screen. The tip jar shows sample prices, because StoreKit has no products here.
+    static var showsSettings: Bool { screen == .settings || screen == .settingsThanks }
+
+    static var showsTipThanks: Bool { screen == .settingsThanks }
+
     /// One selected cell, so the editor bar and format control are on screen.
     static var initialSelection: GridSelection? {
         guard screen == .grid else { return nil }
@@ -37,7 +43,7 @@ enum ScreenshotMode {
             return ScreenshotLibrary.sprintID
         case .prompt:
             return ScreenshotLibrary.promptID
-        case .home, nil:
+        case .home, .settings, .settingsThanks, nil:
             return nil
         }
     }

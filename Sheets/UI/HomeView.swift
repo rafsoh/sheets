@@ -5,6 +5,7 @@ struct HomeView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var openSheetID: String?
     @State private var sharingSheetID: String?
+    @State private var showsSettings = ScreenshotMode.showsSettings
     @State private var usesVerticalBar = VerticalBar.isActiveInKeyWindow
 
     private var columns: [GridItem] {
@@ -65,12 +66,18 @@ struct HomeView: View {
             .toolbarVisibility(usesVerticalBar ? .visible : .hidden, for: .navigationBar)
             .toolbar {
                 if usesVerticalBar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        settingsButton
+                    }
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("New sheet", systemImage: "plus") {
                             openSheetID = store.createSheet().id
                         }
                     }
                 } else {
+                    ToolbarItem(placement: .bottomBar) {
+                        settingsButton
+                    }
                     ToolbarSpacer(.flexible, placement: .bottomBar)
                     ToolbarItem(placement: .bottomBar) {
                         Button("New sheet", systemImage: "plus") {
@@ -105,6 +112,17 @@ struct HomeView: View {
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.hidden)
             }
+        }
+        .sheet(isPresented: $showsSettings) {
+            SettingsView()
+                .presentationDetents([.large])
+                .presentationDragIndicator(.hidden)
+        }
+    }
+
+    private var settingsButton: some View {
+        Button("Settings", systemImage: "gearshape") {
+            showsSettings = true
         }
     }
 }

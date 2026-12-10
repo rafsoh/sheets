@@ -7,6 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		0A6B0BB847B5E6CA34538B2C /* GroupedCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3CBE4B573434D3B9F3CA7F7 /* GroupedCard.swift */; };
+		848AE09026C3E7ADBBA37CB1 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 936AC588B43BBB9E7AD579EC /* SettingsView.swift */; };
+		EDEA81C7CF5326BE15F5F38D /* TipJar.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB33B48D1BF9CF587997272A /* TipJar.swift */; };
 		002360FECAC1583F73D71A69 /* ShareSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 415533C37F6DCFA368D0C7B8 /* ShareSheetView.swift */; };
 		00748E3EC37623AE725CEEAE /* GridLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5A729F08C50D9E276B742A4 /* GridLayout.swift */; };
 		02F40086C0110837742C6C13 /* Allo-Oblique.otf in Resources */ = {isa = PBXBuildFile; fileRef = 8D990E2854916915C87DE1E5 /* Allo-Oblique.otf */; };
@@ -40,6 +43,9 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		A3CBE4B573434D3B9F3CA7F7 /* GroupedCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupedCard.swift; sourceTree = "<group>"; };
+		936AC588B43BBB9E7AD579EC /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		BB33B48D1BF9CF587997272A /* TipJar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TipJar.swift; sourceTree = "<group>"; };
 		043D43370D86E2627FE089A5 /* DisplayCorners.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplayCorners.swift; sourceTree = "<group>"; };
 		05DAE9A548D4550D9FFA9BAD /* SheetGenerator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SheetGenerator.swift; sourceTree = "<group>"; };
 		0C15DDF4F648F2F5B0BB2BA5 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
@@ -96,6 +102,14 @@
 				C29424EFE2E8AB3D5D15BC8D /* Allo-SemiBold.otf */,
 			);
 			path = Fonts;
+			sourceTree = "<group>";
+		};
+		64AC7E9C2BAE7B124769EAA4 /* Store */ = {
+			isa = PBXGroup;
+			children = (
+				BB33B48D1BF9CF587997272A /* TipJar.swift */,
+			);
+			path = Store;
 			sourceTree = "<group>";
 		};
 		17FB375CAD1D5C3AF2B191FD /* Sync */ = {
@@ -161,6 +175,7 @@
 				224D51D30B0DEB3ACD2B7D76 /* App */,
 				70BBB811FDB174DE898D1901 /* Model */,
 				C60101D96030FD6A2220AACA /* Resources */,
+				64AC7E9C2BAE7B124769EAA4 /* Store */,
 				17FB375CAD1D5C3AF2B191FD /* Sync */,
 				F8AC234C9F52DFD6771D56BA /* UI */,
 			);
@@ -175,10 +190,12 @@
 				043D43370D86E2627FE089A5 /* DisplayCorners.swift */,
 				B52263B3B655753E36ABD005 /* EditorBar.swift */,
 				A641B168E29D57680E515540 /* FocusableTextField.swift */,
+				A3CBE4B573434D3B9F3CA7F7 /* GroupedCard.swift */,
 				8BE3D9C6DA7D17ED0B774E5F /* HomeView.swift */,
 				926E418594A52F5250F83AEF /* PromptBar.swift */,
 				4F0A91C2D6E84B7A9C1D05E3 /* ScreenshotMode.swift */,
 				415533C37F6DCFA368D0C7B8 /* ShareSheetView.swift */,
+				936AC588B43BBB9E7AD579EC /* SettingsView.swift */,
 				676384BD9D26DD0A3C12C09F /* SheetView.swift */,
 				DA1D9C1EF6DCBFC2C523346A /* Theme.swift */,
 				CC457E41D5ACF60D519E978B /* VerticalBar.swift */,
@@ -276,6 +293,9 @@
 				DDD27495FC6600C5059E039C /* GridSurface.swift in Sources */,
 				296BE4F3AC1F6F483C673E53 /* GridViews.swift in Sources */,
 				4944FD1BE1F389F23F00D222 /* HomeView.swift in Sources */,
+				0A6B0BB847B5E6CA34538B2C /* GroupedCard.swift in Sources */,
+				848AE09026C3E7ADBBA37CB1 /* SettingsView.swift in Sources */,
+				EDEA81C7CF5326BE15F5F38D /* TipJar.swift in Sources */,
 				F2325DCACFD67DD0AC4D4BA7 /* Models.swift in Sources */,
 				851D1374BED6F97A38E7CE31 /* PromptBar.swift in Sources */,
 				7A2B84E1C0D54F6B8E9A1732 /* ScreenshotMode.swift in Sources */,

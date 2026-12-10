@@ -6,12 +6,16 @@ import UIKit
 struct SheetsApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var store = SheetStore.shared
+    @AppStorage(Appearance.storageKey) private var appearance: Appearance = .system
 
     var body: some Scene {
         WindowGroup {
             HomeView()
                 .environment(store)
                 .tint(.accentBlue)
+                .onChange(of: appearance, initial: true) { _, appearance in
+                    appearance.apply()
+                }
         }
     }
 }
@@ -19,6 +23,7 @@ struct SheetsApp: App {
 final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         application.registerForRemoteNotifications()
+        TipJar.shared.listenForTransactions()
         UINavigationBar.appearance().titleTextAttributes = [
             .font: UIFont.allo(17, .semibold),
             .foregroundColor: UIColor.sheetsInk,
