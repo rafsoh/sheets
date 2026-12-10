@@ -31,7 +31,7 @@ struct AISettingsCard: View {
                         Button {
                             openURL(url)
                         } label: {
-                            RowLabel(icon: "person.badge.key", title: "Get a \(engine.title) key", accessory: "arrow.up.right")
+                            RowLabel(icon: "person.badge.key", title: "Get an API key", accessory: "arrow.up.right")
                         }
                         .buttonStyle(.plain)
                     }
@@ -185,7 +185,7 @@ struct AISettingsCard: View {
 
     private var footer: String {
         if engine.isCloud {
-            return "Prompts go straight from this device to \(engine.title) with your key and are billed to your account. Sheets never sees your key or prompts. The key stays in this device’s Keychain and isn’t synced. Tip: give the key a spending limit."
+            return "Prompts go straight from this device to \(engine.title) and are billed to your key. Sheets never sees your key or prompts, and the key stays in this device’s Keychain."
         }
         if SheetGenerator.isOnDeviceAvailable {
             return "Sheets uses Apple Intelligence on this device. Your prompts never leave it."
