@@ -44,6 +44,11 @@ final class SheetStore {
     private static let presenceCleanupAge: TimeInterval = 60 * 60
 
     private init() {
+        if let screen = ScreenshotMode.screen {
+            sheets = ScreenshotLibrary.sheets(for: screen)
+            requestedSheetID = ScreenshotMode.sheetToOpen
+            return
+        }
         load()
         startEngines()
         Task { await loadCurrentUser() }
@@ -291,6 +296,7 @@ final class SheetStore {
     }
 
     func refreshShare(for sheetID: String) async {
+        if ScreenshotMode.isActive { return }
         guard let sheet = sheets[sheetID] else { return }
         do {
             let share = try await fetchServerShare(for: sheetID)
@@ -327,6 +333,7 @@ final class SheetStore {
 
     func linkAccess(for sheetID: String) -> LinkAccess {
         _ = shareVersion
+        if ScreenshotMode.isActive, sheetID == ScreenshotLibrary.lisbonID { return .view }
         switch existingShare(for: sheetID)?.publicPermission {
         case .readWrite: return .edit
         case .readOnly: return .view
@@ -336,6 +343,9 @@ final class SheetStore {
 
     func shareURL(for sheetID: String) -> URL? {
         _ = shareVersion
+        if ScreenshotMode.isActive, sheetID == ScreenshotLibrary.lisbonID {
+            return URL(string: "https://www.icloud.com/share/0sheets-lisbon")
+        }
         return existingShare(for: sheetID)?.url
     }
 
@@ -916,6 +926,7 @@ final class SheetStore {
     }
 
     private func writeSnapshot() {
+        if ScreenshotMode.isActive { return }
         let snapshot = Snapshot(
             sheets: sheets.values.map { sheet in
                 var copy = sheet

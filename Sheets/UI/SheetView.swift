@@ -14,7 +14,7 @@ struct SheetView: View {
     @State private var draft = ""
     @State private var isFocused = false
     @State private var isEditingTitle = false
-    @State private var promptText = ""
+    @State private var promptText = ScreenshotMode.promptText
     @State private var isPromptFocused = false
     @State private var isGenerating = false
     @State private var isAIAvailable = SheetGenerator.isAvailable
@@ -49,7 +49,8 @@ struct SheetView: View {
     }
 
     private func showsPromptBar(_ sheet: Sheet) -> Bool {
-        isAIAvailable && sheet.canEdit && sheet.cells.isEmpty && selection == nil && !isGenerating && !isEditingTitle
+        let available = isAIAvailable || ScreenshotMode.screen == .prompt
+        return available && sheet.canEdit && sheet.cells.isEmpty && selection == nil && !isGenerating && !isEditingTitle
     }
 
     var body: some View {
@@ -210,7 +211,7 @@ struct SheetView: View {
         }
         .sheet(isPresented: $showsShare) {
             ShareSheetView(sheetID: sheetID)
-                .presentationDetents([.medium, .large])
+                .presentationDetents(ScreenshotMode.showsShare ? [.large] : [.medium, .large])
                 .presentationDragIndicator(.hidden)
         }
         .alert(
@@ -224,6 +225,15 @@ struct SheetView: View {
         .onAppear {
             isAIAvailable = SheetGenerator.isAvailable
             store.open(sheetID)
+            if let selection = ScreenshotMode.initialSelection {
+                select(selection)
+            }
+            if ScreenshotMode.showsShare {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(500))
+                    showsShare = true
+                }
+            }
         }
         .onDisappear {
             generateTask?.cancel()
