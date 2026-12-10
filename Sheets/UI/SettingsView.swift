@@ -188,17 +188,17 @@ private struct TipJarCard: View {
 
     @ViewBuilder
     private var tips: some View {
-        if !jar.products.isEmpty {
+        if !jar.options.isEmpty {
             HStack(spacing: 8) {
-                ForEach(Array(jar.products.enumerated()), id: \.element.id) { index, product in
+                ForEach(Array(jar.options.enumerated()), id: \.element.id) { index, option in
                     Button {
-                        Task { await jar.tip(product, using: purchase) }
+                        Task { await jar.tip(option, using: purchase) }
                     } label: {
                         TipTile(
                             symbol: Self.symbols[min(index, Self.symbols.count - 1)],
-                            name: product.displayName,
-                            price: product.displayPrice,
-                            isBusy: jar.purchasingID == product.id
+                            name: option.name,
+                            price: option.price,
+                            isBusy: jar.purchasingID == option.id
                         )
                     }
                     .buttonStyle(.plain)

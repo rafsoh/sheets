@@ -5,7 +5,7 @@ struct HomeView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var openSheetID: String?
     @State private var sharingSheetID: String?
-    @State private var showsSettings = false
+    @State private var showsSettings = ScreenshotMode.showsSettings
     @State private var usesVerticalBar = VerticalBar.isActiveInKeyWindow
 
     private var columns: [GridItem] {

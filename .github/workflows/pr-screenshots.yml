@@ -1,0 +1,221 @@
+name: PR screenshots
+
+# Builds Sheets for the simulator and takes the screenshots a pull request asks for in a
+# ```ci-screenshots block in its description (see .github/scripts/pr_screenshots.py), the same way Dime does.
+# The images go to the ci-screenshots branch (one folder per pull request) and one comment on the
+# pull request shows them. Nothing else in the repository changes. Pull requests without the block don't
+# start a Mac. Fork pull requests are skipped: their token can't write.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+    paths-ignore:
+      - 'LICENSE'
+      - 'fastlane/**'
+  workflow_dispatch:
+    inputs:
+      screenshots:
+        description: "Screenshots to take, written as in a pull request's ci-screenshots block with ; between lines. They're saved to the ci-screenshots branch under run-<run id>."
+        required: true
+        default: "settings: -screenshot settings"
+
+concurrency:
+  group: pr-screenshots-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  screenshots:
+    name: Build and screenshot
+    if: >-
+      github.repository == 'rafsoh/sheets' && (
+        (github.event_name == 'workflow_dispatch' && inputs.screenshots != '') ||
+        (github.event_name == 'pull_request'
+          && github.event.pull_request.head.repo.full_name == github.repository
+          && contains(github.event.pull_request.body, '```ci-screenshots')))
+    runs-on: xcode-27
+    timeout-minutes: 60
+    # Write access only to push the images to the ci-screenshots branch and comment on the pull request.
+    permissions:
+      contents: write
+      pull-requests: write
+
+    env:
+      BUNDLE_ID: com.rafaelsoh.sheets
+      DERIVED_DATA: build/derived-shots
+
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Select newest Xcode
+        timeout-minutes: 5
+        run: scripts/select_xcode.sh
+
+      - name: Cache XcodeGen
+        uses: actions/cache@v4
+        timeout-minutes: 5
+        with:
+          path: ${{ runner.tool_cache }}/sheets-xcodegen
+          key: xcodegen-2.49.0-${{ runner.os }}
+
+      - name: Install XcodeGen
+        timeout-minutes: 10
+        env:
+          XCODEGEN_PREFIX: ${{ runner.tool_cache }}/sheets-xcodegen/2.49.0
+        run: scripts/install_xcodegen.sh
+
+      - name: Generate the Xcode project
+        timeout-minutes: 5
+        run: xcodegen generate
+
+      - name: Pick an iPhone simulator
+        timeout-minutes: 5
+        # A regular iPhone Pro on a universal iOS runtime. The newest runtime on the image can be the
+        # iPhone Duo's own, which lays sheets out differently.
+        run: |
+          UDID=$(xcrun simctl list devices available --json | python3 -c '
+          import json, re, sys
+          data = json.load(sys.stdin)["devices"]
+          best = None
+          for runtime, devices in data.items():
+              m = re.search(r"SimRuntime\.iOS-(\d+)-(\d+)$", runtime)
+              if not m:
+                  continue
+              for d in devices:
+                  name = d["name"]
+                  if not name.startswith("iPhone") or "Duo" in name:
+                      continue
+                  n = re.search(r"(\d+)", name)
+                  score = (int(m.group(1)), int(m.group(2)), "Pro" in name and "Max" not in name, int(n.group(1)) if n else 0)
+                  if best is None or score > best[0]:
+                      best = (score, d["udid"])
+          print(best[1] if best else "")
+          ')
+          if [ -z "$UDID" ]; then echo "::error::No iPhone simulator found"; exit 1; fi
+          xcrun simctl list devices | grep "$UDID"
+          echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
+          # Boot it now, so it starts while the app builds.
+          xcrun simctl boot "$UDID" || true
+
+      - name: Build for the simulator
+        timeout-minutes: 25
+        run: |
+          status=0
+          xcodebuild build \
+            -project Sheets.xcodeproj \
+            -scheme Sheets \
+            -configuration Debug \
+            -destination "id=$SIM_UDID" \
+            -derivedDataPath "$DERIVED_DATA" \
+            CODE_SIGNING_ALLOWED=NO \
+            > xcodebuild.log 2>&1 || status=$?
+          grep -E "error:|\*\* BUILD" xcodebuild.log || true
+          if [ "$status" -ne 0 ]; then tail -80 xcodebuild.log; fi
+          exit "$status"
+
+      - name: Take the screenshots
+        timeout-minutes: 20
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          RUN_SHOTS: ${{ inputs.screenshots }}
+        run: |
+          if [ -n "$RUN_SHOTS" ]; then
+            PR_BODY=$(printf '```ci-screenshots\n%s\n```\n' "$(printf '%s' "$RUN_SHOTS" | tr ';' '\n')")
+            export PR_BODY
+          fi
+          APP=$(find "$DERIVED_DATA/Build/Products" -maxdepth 2 -name "*.app" -path "*iphonesimulator*" | head -1)
+          echo "App: $APP"
+          python3 .github/scripts/pr_screenshots.py "$APP" screenshots
+
+      - name: Show screenshots on the pull request
+        if: always() && github.event_name == 'pull_request'
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          ls screenshots/*.png > /dev/null 2>&1 || { echo "No screenshots"; exit 0; }
+          folder="pr-$PR"
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
+          work=$(mktemp -d)
+          if git ls-remote --exit-code "$remote" refs/heads/ci-screenshots > /dev/null; then
+            git clone -q --depth 1 --branch ci-screenshots "$remote" "$work"
+          else
+            git init -q -b ci-screenshots "$work"
+            git -C "$work" remote add origin "$remote"
+          fi
+          rm -rf "${work:?}/$folder"
+          mkdir -p "$work/$folder"
+          cp screenshots/*.png "$work/$folder/"
+          git -C "$work" add -A
+          git -C "$work" -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "Screenshots for #$PR at ${HEAD_SHA:0:7}" || true
+          git -C "$work" push -q origin ci-screenshots
+          commit=$(git -C "$work" rev-parse HEAD)
+
+          python3 - "$work/$folder" "$commit" > comment.md <<'PY'
+          import os, sys
+          folder, commit = sys.argv[1], sys.argv[2]
+          repo, pr, head = os.environ["REPO"], os.environ["PR"], os.environ["HEAD_SHA"]
+          def order(name):
+              digits = "".join(c for c in name.split("-")[0] if c.isdigit())
+              return (int(digits or 0), name)
+          names = sorted((n for n in os.listdir(folder) if n.endswith(".png")), key=order)
+          print("<!-- ci-screenshots -->")
+          print(f"### Screenshots at {head[:7]}\n")
+          print("<table>")
+          for i in range(0, len(names), 3):
+              print("<tr>")
+              for name in names[i:i + 3]:
+                  url = f"https://raw.githubusercontent.com/{repo}/{commit}/pr-{pr}/{name}"
+                  print(f'<td align="center" valign="top"><img src="{url}" width="240"><br><sub>{name[:-4]}</sub></td>')
+              print("</tr>")
+          print("</table>")
+          PY
+
+          existing=$(gh api "repos/$REPO/issues/$PR/comments" --paginate --jq '.[] | select(.body | startswith("<!-- ci-screenshots -->")) | .id' | head -1)
+          if [ -n "$existing" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$existing" -F body=@comment.md > /dev/null
+          else
+            gh api "repos/$REPO/issues/$PR/comments" -F body=@comment.md > /dev/null
+          fi
+
+      - name: Save a manual run's screenshots
+        if: always() && github.event_name == 'workflow_dispatch'
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+        run: |
+          ls screenshots/*.png > /dev/null 2>&1 || { echo "No screenshots"; exit 0; }
+          folder="run-$RUN"
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
+          work=$(mktemp -d)
+          if git ls-remote --exit-code "$remote" refs/heads/ci-screenshots > /dev/null; then
+            git clone -q --depth 1 --branch ci-screenshots "$remote" "$work"
+          else
+            git init -q -b ci-screenshots "$work"
+            git -C "$work" remote add origin "$remote"
+          fi
+          mkdir -p "$work/$folder"
+          cp screenshots/*.png "$work/$folder/"
+          git -C "$work" add -A
+          git -C "$work" -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "Screenshots for run $RUN at ${GITHUB_SHA:0:7}" || true
+          git -C "$work" push -q origin ci-screenshots
+          echo "Saved to ci-screenshots/$folder at $(git -C "$work" rev-parse HEAD)"
+
+      - name: Upload the build log
+        if: failure()
+        timeout-minutes: 5
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr-screenshots-log
+          retention-days: 14
+          if-no-files-found: ignore
+          path: xcodebuild.log
